@@ -1,0 +1,57 @@
+[package]
+name = "pahara"
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "A light security agent for Linux: scheduled audit, live watch, alerts that matter, and a careful response to break-ins."
+repository = "https://github.com/OWNER/pahara"
+readme = "README.md"
+keywords = ["security", "linux", "audit", "intrusion-detection", "hardening"]
+categories = ["command-line-utilities", "os::linux-apis"]
+publish = false
+
+# Every version is pinned exactly and must be at least 30 days old (scripts/crate-age checks Cargo.lock too).
+[dependencies]
+anyhow = "=1.0.104"
+clap = { version = "=4.6.7", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+ipnet = "=2.12.2"
+jiff = { version = "=0.2.43", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
+lettre = { version = "=0.11.26", default-features = false, features = ["smtp-transport", "builder", "rustls", "aws-lc-rs", "webpki-roots"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+seccompiler = { version = "=0.5.0", default-features = false }
+landlock = "=0.4.7"
+libc = "=0.2.191"
+serde_json = "=1.0.157"
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "process", "net", "thread", "system", "fs"] }
+regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+thiserror = "=2.0.21"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+toml = { version = "=1.2.1", default-features = false, features = ["std", "parse", "display", "serde"] }
+# TLS and digests from AWS-LC (FIPS-validated module available with --features fips); no ring.
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
+# Host names are ASCII only (SMTP server, silence alarm): this adapter refuses other names instead of pulling in the
+# 21 crates of ICU4X for international domain names.
+idna_adapter = "=1.0.0"
+
+[features]
+# Build against AWS-LC's FIPS 140-3 validated module (needs CMake and Go to build); TLS then uses only FIPS-approved
+# algorithms and pahara refuses to start if the module is not in FIPS mode.
+fips = ["aws-lc-rs/fips", "rustls/fips", "lettre/fips"]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+incremental = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
