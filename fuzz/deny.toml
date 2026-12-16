@@ -1,0 +1,34 @@
+# The fuzz harness only (never shipped): as ../deny.toml, plus NCSA for libFuzzer.
+# cargo-deny: what may enter the build.
+[graph]
+# every feature, so the FIPS build's dependencies are checked too
+all-features = true
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# Permissive licences compatible with Apache-2.0 only.
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "0BSD", "ISC", "Unicode-3.0", "CDLA-Permissive-2.0", "NCSA"]
+confidence-threshold = 0.9
+
+# The FIPS module (only in --features fips builds) is partly under the OpenSSL licence: compatible with Apache-2.0,
+# but a distributed FIPS build must carry its notice (see CONTRIBUTING, "Building").
+[[licenses.exceptions]]
+crate = "aws-lc-fips-sys"
+allow = ["OpenSSL"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# the harness depends on pahara by path (unpublished): that is not a crates.io wildcard
+allow-wildcard-paths = true
+# TLS and digests come from AWS-LC only (decision 3, 15 Dec): ring must not come back by way of a feature; no OpenSSL;
+# no async runtime.
+deny = [{ crate = "ring" }, { crate = "openssl-sys" }, { crate = "openssl" }, { crate = "tokio" }]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
