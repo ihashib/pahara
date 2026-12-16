@@ -1,0 +1,55 @@
+# Coverage-guided fuzzing (cargo-fuzz, libFuzzer). Needs a nightly compiler; CI pins nightly-2026-11-10.
+#   cargo +nightly-2026-11-10 fuzz run audit_records -- -max_total_time=300
+[package]
+name = "pahara-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+serde_json = "=1.0.157"
+pahara = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "audit_records"
+path = "fuzz_targets/audit_records.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "journal"
+path = "fuzz_targets/journal.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "ipc_message"
+path = "fuzz_targets/ipc_message.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "settings"
+path = "fuzz_targets/settings.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "responder_request"
+path = "fuzz_targets/responder_request.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cert_der"
+path = "fuzz_targets/cert_der.rs"
+test = false
+doc = false
