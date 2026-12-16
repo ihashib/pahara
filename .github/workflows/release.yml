@@ -1,0 +1,142 @@
+name: release
+# On a signed version tag on main: check, build, attest, then open a draft release - each step a separate job with
+# only the rights it needs. Building (which runs every dependency's build script) has read-only rights and no tokens;
+# attesting only reads the built files; publishing waits for a person in the "release" environment.
+# A maintainer then rebuilds and compares, signs SHA256SUMS and install.sh offline (packaging/sign.sh) and uploads the
+# signatures before publishing. CI never uploads install.sh and never overwrites a file already in a release.
+on:
+  push:
+    tags: ["v*"]
+permissions: {}
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  ci:
+    # the full test suite on exactly this commit
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  gate:
+    # compiles nothing: nothing from a dependency runs here
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      epoch: ${{ steps.v.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: v
+        name: Tag matches Cargo.toml, is on main, and is a signed tag
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$ver" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $ver"; exit 1; }
+          echo "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "bad version $ver"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "the tag is not on main"; exit 1; }
+          [ "$(git cat-file -t "$GITHUB_REF_NAME")" = tag ] || { echo "not an annotated (signed) tag"; exit 1; }
+          git cat-file tag "$GITHUB_REF_NAME" | grep -q -- '-----BEGIN SSH SIGNATURE-----' || { echo "the tag is not signed"; exit 1; }
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+      - name: Every crate (main and fuzz locks) is at least 30 days old
+        run: scripts/crate-age && CRATE_AGE_ROOT=fuzz scripts/crate-age
+      - name: Licences, bans, sources, advisories (pinned tools, at least 30 days old)
+        run: |
+          cargo install --locked cargo-deny@0.20.2 cargo-audit@0.23.0
+          cargo deny --locked check
+          cargo audit --deny warnings
+
+  build:
+    needs: [ci, gate]
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      # one fixed time for every file in every package (the commit's time)
+      SOURCE_DATE_EPOCH: ${{ needs.gate.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build in the fixed environment (the same script maintainers rebuild with before signing)
+        env:
+          REBUILD_DIR: dist
+        run: packaging/rebuild.sh ${{ needs.gate.outputs.version }} ${{ matrix.target }}
+      - name: .rpm (Fedora 43 pinned by digest; sources read-only; output checked)
+        run: |
+          mkdir -p rpm-out
+          before=$(cd dist && sha256sum *.tar.gz)
+          # network only for dnf (pinned image); the sources are read-only and the tarballs are hashed before and after
+          docker run --rm -v "$PWD:/w:ro" -v "$PWD/rpm-out:/out" -w /w \
+            -e SOURCE_DATE_EPOCH \
+            fedora@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5 \
+            bash -c "dnf -q -y install rpm-build systemd-rpm-macros >/dev/null && rpmbuild -bb \
+              --define 'ver ${{ needs.gate.outputs.version }}' --define '_sourcedir /w/dist' --define '_rpmdir /out' \
+              --define '_buildhost reproducible' --define 'use_source_date_epoch_as_buildtime 1' \
+              --define 'clamp_mtime_to_source_date_epoch 1' packaging/rpm/pahara.spec" || exit 1
+          [ "$before" = "$(cd dist && sha256sum *.tar.gz)" ] || { echo "the rpm step changed the tarballs"; exit 1; }
+          find rpm-out -name '*.rpm' -exec mv {} dist/ \;
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+  attest:
+    needs: [gate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Version manifest (signed by the maintainer later)
+        run: |
+          cd dist
+          { echo "# pahara ${{ needs.gate.outputs.version }}"; sha256sum *.tar.gz *.deb *.rpm; } > SHA256SUMS
+          cat SHA256SUMS
+      - name: Build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/*.tar.gz, dist/*.deb, dist/*.rpm, dist/SHA256SUMS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/*
+          if-no-files-found: error
+
+  draft:
+    needs: [gate, attest]
+    runs-on: ubuntu-24.04
+    # repository settings: this environment requires a maintainer's approval
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Draft release (a new one only; never overwrites)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME already exists: refusing to change it"; exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md" dist/*
