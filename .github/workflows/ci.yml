@@ -1,0 +1,115 @@
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      # Actions are pinned to full commit SHAs of releases at least 30 days old.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Format
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --locked --all-targets
+      - name: Tests
+        run: cargo test --locked
+      - name: Root-level checks in throwaway containers (ubuntu noble-20261024.1, pinned by digest)
+        run: |
+          # pentest-checks: SYS_PTRACE, as the collector's unit has (other users' /proc/PID/exe)
+          docker run --rm --network none --memory 512m --cap-add SYS_PTRACE \
+            -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/pentest-checks.sh:/opt/t.sh:ro" \
+            ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
+          for t in root-checks audit-checks watch-checks decoy-checks; do
+            docker run --rm --network none --memory 512m \
+              -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/$t.sh:/opt/t.sh:ro" \
+              ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
+          done
+      - name: pahara harden on a fresh Ubuntu (network for packages; NET_ADMIN inside the container for ufw)
+        run: |
+          docker run --rm --cap-add NET_ADMIN --memory 768m \
+            -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/harden-checks.sh:/opt/t.sh:ro" \
+            ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
+      - name: Responder in a throwaway container with its own network (NET_ADMIN inside it only)
+        run: |
+          docker run --rm --cap-add NET_ADMIN --memory 768m \
+            -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/respond-checks.sh:/opt/t.sh:ro" \
+            ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
+  supply-chain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # First, before anything is compiled (no build script has run, so nothing can have forged an answer), and
+      # without a cache: every crate in the main and the fuzz lock is at least 30 days old and not yanked.
+      - name: Every crate is at least 30 days old
+        env:
+          CRATE_AGE_NO_CACHE: "1"
+        run: scripts/crate-age && CRATE_AGE_ROOT=fuzz scripts/crate-age
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install cargo-deny and cargo-audit (pinned, at least 30 days old)
+        run: cargo install --locked cargo-deny@0.20.2 cargo-audit@0.23.0
+      - name: Licences, bans, sources, advisories
+        run: cargo deny --locked check
+      - name: Known vulnerabilities
+        run: cargo audit --deny warnings
+  fuzz:
+    # Coverage-guided fuzzing of every parser of untrusted input, 2 minutes per target, on a pinned nightly
+    # (released 2026-11-10: at least 30 days old). Crashes fail the job and are uploaded as artifacts.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Nightly toolchain and cargo-fuzz (pinned)
+        run: |
+          rustup toolchain install nightly-2026-11-10 --profile minimal
+          cargo +nightly-2026-11-10 install --locked cargo-fuzz@0.13.2
+      - name: Fuzz
+        run: |
+          cd fuzz
+          for t in audit_records journal ipc_message settings responder_request cert_der; do
+            cargo +nightly-2026-11-10 fuzz run "$t" -- -max_total_time=120 -rss_limit_mb=1024
+          done
+  package:
+    # Static release build, tarball and .deb, then install / setup / remove in a clean container.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Static build
+        env:
+          # AWS-LC is C: it must be compiled against musl's headers, not glibc's
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          sudo apt-get install -y -qq musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+      - name: Tarball and .deb
+        run: |
+          packaging/build-tarball.sh x86_64-unknown-linux-musl
+          packaging/deb/build-deb.sh x86_64-unknown-linux-musl
+      - name: Install, set up, remove
+        run: |
+          docker run --rm --network none --memory 512m -v "$PWD/$(ls dist/*.deb):/opt/pkg.deb:ro" \
+            -v "$PWD/tests/docker/package-checks.sh:/opt/t.sh:ro" \
+            ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
+      - name: Purge removes pahara and nothing else (whole filesystem compared)
+        run: |
+          docker run --rm --network none --memory 512m -v "$PWD/$(ls dist/*.deb):/opt/pkg.deb:ro" \
+            -v "$PWD/tests/docker/purge-checks.sh:/opt/t.sh:ro" \
+            ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh

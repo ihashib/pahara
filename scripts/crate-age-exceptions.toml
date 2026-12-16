@@ -1,0 +1,45 @@
+# Versions allowed before they are 30 days old.
+# Rule (owner, 15 Dec 2026): a trusted library with a good reputation, whose newer release fixes a known
+# vulnerability in the version we had, is used regardless of the 30-day wait. Each entry names the advisories it
+# fixes and records that the code diff from our previous version was read. An entry does nothing once the version
+# is 30 days old; delete it then.
+
+[[allow]]
+crate = "lettre"
+version = "0.11.26"
+from = "0.11.23"
+fixes = ["RUSTSEC-2026-0560", "RUSTSEC-2026-0561", "RUSTSEC-2026-0562", "RUSTSEC-2026-0563", "RUSTSEC-2026-0564", "RUSTSEC-2026-0565", "RUSTSEC-2026-0665", "RUSTSEC-2026-0666", "RUSTSEC-2026-0667", "RUSTSEC-2026-0668", "RUSTSEC-2026-0669"]
+trusted = "the standard Rust SMTP library: 29M downloads, lettre organisation, same publisher (paolobarbolini) as every earlier release"
+reviewed = "2026-12-15: diff 0.11.23..0.11.26 read. No new dependencies, no build script, network code added only in tests (mock SMTP server). Changes match the v0.11.26 security notes, incl. STARTTLS skipped on lower-case announcements (affects our smtp:// path)."
+
+[[allow]]
+crate = "email-encoding"
+version = "0.4.4"
+from = "0.4.3"
+fixes = ["required by lettre 0.11.26 (header/body encoding fixes: control characters, quadratic CRLF conversion)"]
+trusted = "lettre project's encoding library, same publisher"
+reviewed = "2026-12-15: diff read (217 lines: crlf.rs, headers/writer.rs, tests). Nothing suspicious."
+
+[[allow]]
+crate = "serde_json"
+version = "1.0.157"
+from = "1.0.154"
+fixes = ["RUSTSEC-2026-0649", "RUSTSEC-2026-0650", "RUSTSEC-2026-0659"]
+trusted = "1.8 billion downloads, published by dtolnay (core Rust ecosystem maintainer), same as every release"
+reviewed = "2026-12-15: diff read (550 lines). build.rs now generates a versioned private module (same pattern as serde) and picks arithmetic width; the one unsafe is an existing from_utf8_unchecked moved into a buffered writer. Affected code paths are not used by pahara, updated anyway."
+
+[[allow]]
+crate = "url"
+version = "2.5.9"
+from = "2.5.8"
+fixes = ["RUSTSEC-2026-0592"]
+trusted = "Servo/Mozilla project, 1.2 billion downloads, same publisher (Manishearth)"
+reviewed = "2026-12-15: diff read (parser, origin, path_segments, tests). Nothing suspicious. Affected Url::origin() not used by pahara, updated anyway."
+
+[[allow]]
+crate = "form_urlencoded"
+version = "1.2.3"
+from = "1.2.2"
+fixes = ["required by url 2.5.9"]
+trusted = "part of the url/Servo project, same publisher"
+reviewed = "2026-12-15: diff read (34 lines). Nothing suspicious."
