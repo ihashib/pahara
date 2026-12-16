@@ -1,0 +1,58 @@
+[Unit]
+Description=pahara live watch, analyzer (unprivileged: judges, alerts, digest, silence alarm)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/pahara analyzer
+# Stopped without a code (sudo pahara setup --remove / purge): email the owner at once. "+" runs it as root,
+# outside this unit's sandbox, so it can read the mail settings.
+ExecStopPost=+/usr/bin/pahara stopped %n
+Restart=always
+RestartSec=10
+User=pahara
+Group=pahara
+StateDirectory=pahara/watch
+StateDirectoryMode=0700
+RuntimeDirectory=pahara
+RuntimeDirectoryMode=0750
+# The SMTP password, handed over by systemd; the analyzer can't read the file itself.
+LoadCredential=secrets:/etc/pahara/secrets.toml
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=10%
+# Past MemoryHigh the kernel trims this service's file cache (copies of files it read) in the background, so it
+# rarely meets the hard MemoryMax, where it would pause to free memory and, in a burst, could be killed.
+MemoryHigh=80M
+MemoryMax=100M
+TasksMax=32
+# It parses attacker-controlled text, so it gets nothing: no capabilities, no devices, no other users' files.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# @sandbox: the analyzer applies Landlock and seccomp to itself at start.
+SystemCallFilter=@system-service @sandbox
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

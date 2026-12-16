@@ -1,0 +1,41 @@
+[Unit]
+Description=pahara scheduled security audit
+Documentation=https://github.com/OWNER/pahara
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pahara audit
+# The audit may use the machine's resources (it runs at a quiet hour), but it can only write where it must:
+# its own state, trivy's cache, apt/fwupd metadata, and crontabs (lockdown saves and removes them).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pahara -/var/cache/trivy -/var/lib/apt/lists -/var/cache/apt -/var/lib/fwupd -/var/cache/fwupd -/var/spool/cron -/run/ufw.lock -/var/cache/dnf -/var/cache/libdnf5 -/var/lib/dnf -/var/log/dnf.log -/var/log/dnf5.log -/var/lib/ubuntu-advantage
+# trivy writes its temporary files here, on disk (not a RAM /tmp).
+Environment=TMPDIR=/var/cache/trivy/tmp
+ProtectHome=read-only
+# No PrivateTmp: the audit must see the real /tmp and /var/tmp (setuid files, programs run from there).
+# Not ProtectKernelModules: it hides /lib/modules, which the module checks read. Loading modules is
+# taken away by the capability set instead.
+CapabilityBoundingSet=~CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_TIME CAP_SYS_RAWIO CAP_MKNOD CAP_SYS_PACCT CAP_LINUX_IMMUTABLE CAP_BPF CAP_PERFMON CAP_SYS_TTY_CONFIG CAP_WAKE_ALARM CAP_BLOCK_SUSPEND CAP_MAC_ADMIN CAP_MAC_OVERRIDE CAP_NET_RAW CAP_NET_BROADCAST CAP_NET_BIND_SERVICE CAP_SYS_CHROOT CAP_LEASE CAP_IPC_LOCK CAP_SYSLOG CAP_SYS_NICE CAP_SYS_RESOURCE
+# Nothing it runs needs these: no namespaces, mounts, raw sockets, kernel log or debugging calls. (bpf stays
+# allowed: the eBPF-program check lists programs with bpftool.)
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectKernelLogs=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=~@clock @cpu-emulation @debug @module @mount @obsolete @raw-io @reboot @swap
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+# The SMTP password: systemd reads the root-only file and hands it over; the process never needs the path.
+LoadCredential=secrets:/etc/pahara/secrets.toml
+TimeoutStartSec=3h

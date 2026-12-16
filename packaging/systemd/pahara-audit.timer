@@ -1,0 +1,11 @@
+# Default schedule; the installer writes the one from your settings (pahara timer-unit).
+[Unit]
+Description=pahara scheduled security audit
+
+[Timer]
+OnCalendar=*-*-* 01:00:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

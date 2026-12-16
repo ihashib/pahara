@@ -1,0 +1,6 @@
+# pahara: record every program started (attack-looking commands) and kernel module loads by people.
+# execveat too (fexecve, "run this open file"), and the 32-bit calls, which are separate system calls on 64-bit.
+-a always,exit -F arch=b64 -S execve,execveat -k exec
+-a always,exit -F arch=b32 -S execve,execveat -k exec
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k kmod
+-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -k kmod
