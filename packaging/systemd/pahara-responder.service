@@ -1,0 +1,47 @@
+[Unit]
+Description=pahara live watch, responder (root: a fixed set of actions, only when the analyzer asks)
+After=network.target
+Before=pahara-analyzer.service
+
+[Service]
+ExecStart=/usr/bin/pahara responder
+# Stopped without a code (sudo pahara setup --remove / purge): email the owner at once. "+" runs it as root,
+# outside this unit's sandbox, so it can read the mail settings.
+ExecStopPost=+/usr/bin/pahara stopped %n
+Restart=always
+RestartSec=10
+# The socket's folder must be reachable by the analyzer; the socket itself is root:pahara 0660.
+RuntimeDirectory=pahara-responder
+RuntimeDirectoryMode=0755
+# Only what the actions need: firewall (nft), signals (end a session, lockdown), reading other processes and
+# files for evidence, and fixing ownership of its socket.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_KILL CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pahara -/var/spool/cron
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @sandbox
+PrivateDevices=yes
+UMask=0077
+Nice=5
+# Past MemoryHigh the kernel trims this service's file cache (copies of files it read) in the background, so it
+# rarely meets the hard MemoryMax, where it would pause to free memory and, in a burst, could be killed.
+MemoryHigh=80M
+MemoryMax=100M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

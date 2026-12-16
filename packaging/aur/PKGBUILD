@@ -1,0 +1,40 @@
+# Arch Linux (AUR): installs the signed static release binary. Fill in the sha256 sums from the release's signed
+# SHA256SUMS; prepare() checks that file's signature with the maintainers' key (written here) as well.
+pkgname=pahara-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Light security agent: scheduled audit, live watch, careful response"
+arch=('x86_64' 'aarch64')
+url="https://github.com/OWNER/pahara"
+license=('Apache-2.0')
+optdepends=('audit: attack-command detection and decoys' 'nftables: autoban and isolation' 'rsyslog: off-machine logs')
+provides=('pahara')
+conflicts=('pahara')
+install=pahara.install
+makedepends=('openssh')
+_signers='release@pahara namespaces="pahara-release" ssh-ed25519 PUBLIC_KEY_GOES_HERE'
+source=("SHA256SUMS-$pkgver::$url/releases/download/v$pkgver/SHA256SUMS"
+        "SHA256SUMS-$pkgver.sig::$url/releases/download/v$pkgver/SHA256SUMS.sig")
+source_x86_64=("$url/releases/download/v$pkgver/pahara-$pkgver-x86_64.tar.gz")
+source_aarch64=("$url/releases/download/v$pkgver/pahara-$pkgver-aarch64.tar.gz")
+sha256sums=('FILL_IN' 'SKIP')
+sha256sums_x86_64=('FILL_IN')
+sha256sums_aarch64=('FILL_IN')
+
+prepare() {
+  printf '%s\n' "$_signers" > allowed_signers
+  ssh-keygen -Y verify -f allowed_signers -I release@pahara -n pahara-release \
+    -s "SHA256SUMS-$pkgver.sig" < "SHA256SUMS-$pkgver"
+  [ "$(sed -n 's/^# pahara \(.*\)$/\1/p' "SHA256SUMS-$pkgver" | head -1)" = "$pkgver" ]
+  awk -v n="pahara-$pkgver-$CARCH.tar.gz" '$2 == n' "SHA256SUMS-$pkgver" | sha256sum --quiet -c -
+}
+
+package() {
+  cd "pahara-$pkgver-$CARCH"
+  install -Dm755 bin/pahara "$pkgdir/usr/bin/pahara"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" systemd/*
+  install -Dm644 sysusers.d/pahara.conf "$pkgdir/usr/lib/sysusers.d/pahara.conf"
+  install -Dm644 tmpfiles.d/pahara.conf "$pkgdir/usr/lib/tmpfiles.d/pahara.conf"
+  install -Dm644 audit/pahara.rules "$pkgdir/usr/share/pahara/audit/pahara.rules"
+  install -Dm644 doc/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

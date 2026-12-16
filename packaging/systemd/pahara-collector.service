@@ -1,0 +1,48 @@
+[Unit]
+Description=pahara live watch, collector (root: gathers and forwards, judges nothing)
+After=pahara-analyzer.service auditd.service docker.service
+Wants=pahara-analyzer.service
+
+[Service]
+ExecStart=/usr/bin/pahara collector
+# Stopped without a code (sudo pahara setup --remove / purge): email the owner at once. "+" runs it as root,
+# outside this unit's sandbox, so it can read the mail settings.
+ExecStopPost=+/usr/bin/pahara stopped %n
+Restart=always
+RestartSec=10
+# Light: low priority, idle disk, hard caps.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=10%
+# Past MemoryHigh the kernel trims this service's file cache (copies of files it read) in the background, so it
+# rarely meets the hard MemoryMax, where it would pause to free memory and, in a burst, could be killed.
+MemoryHigh=80M
+MemoryMax=100M
+TasksMax=64
+# Reads the system, writes only its own snapshots. No IP networking at all: it talks to the analyzer, journald,
+# docker and tailscaled over local sockets, and to the kernel over netlink (ss).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pahara/collector -/run/ufw.lock
+PrivateDevices=yes
+# Root, but only the powers it uses: read any file, see other processes, read the firewall and the audit log.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SYS_PTRACE CAP_NET_ADMIN CAP_AUDIT_READ
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @sandbox
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
