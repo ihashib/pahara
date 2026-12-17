@@ -1,0 +1,467 @@
+# pahara manual
+
+[Overview](#overview) · [Requirements](#requirements) · [Install](#install) · [Setup](#setup) ·
+[Hardening](#hardening-a-new-machine) · [Emails](#emails) · [Push and webhooks](#push-and-webhooks) ·
+[Automatic response](#automatic-response) · [Audit](#audit) · [Bans](#bans) · [Locked out](#locked-out) ·
+[Commands](#commands) · [Settings](#settings) · [Files](#files) · [Resources](#resource-use) ·
+[Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
+
+## Overview
+
+- **Live watch**: three services (collector, analyzer, responder) that read the system journal,
+  the audit log, watched files and system state, and alert within seconds.
+- **Audit**: runs on a schedule (daily at 01:00 by default), compares the machine with its
+  baseline and emails the result.
+
+Only signs that need root to cause trigger an automatic response. Everything else is an alert.
+
+## Requirements
+
+- An SMTP account that can send (Gmail with an app password, Outlook, Zoho, any SMTP server).
+  A separate send-only account is best.
+- `auditd` (program starts, decoy reads) and `nftables` (bans, isolation).
+- A way in that survives isolation: Tailscale, or a fixed address in
+  `response.isolate_allow_ssh_from`. Know where your provider's web console is.
+- Optional: a silence alarm (e.g. healthchecks.io), ntfy or a webhook, a syslog server.
+
+Tested on Ubuntu 24.04 (systemd 255). Debian 12/13 should work. Known gaps elsewhere: on
+Fedora/RHEL firewalld logs and dnf5 aren't read; RHEL 8 lacks `LoadCredential`; on Arch auditd
+isn't enabled by default and setuid checks only know dpkg/rpm.
+
+## Install
+
+Debian / Ubuntu:
+
+```
+sudo apt install ./pahara_<version>_amd64.deb auditd nftables
+sudo pahara setup
+```
+
+Fedora / RHEL: install the `.rpm` with `dnf`. Arch: `pahara-bin` from the AUR.
+
+Other distros, with the signed install script (fingerprint in SECURITY.md):
+
+```
+v=X.Y.Z
+curl -fsSLO https://github.com/OWNER/pahara/releases/download/v$v/install.sh
+curl -fsSLO https://github.com/OWNER/pahara/releases/download/v$v/install.sh.sig
+curl -fsSLO https://raw.githubusercontent.com/OWNER/pahara/v$v/packaging/allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I release@pahara -n pahara-release -s install.sh.sig < install.sh
+sudo bash install.sh $v
+```
+
+Verify packages the same way: check `SHA256SUMS.sig`, then `sha256sum -c --ignore-missing SHA256SUMS`.
+The install script refuses downgrades unless `ALLOW_DOWNGRADE=1`.
+
+## Setup
+
+`sudo pahara setup` asks for:
+
+1. Mail: SMTP URL (`smtps://host:465` or `smtp://host:587`), login, password, recipients.
+2. Audit schedule: daily/weekly/monthly, hour, time zone.
+3. Response to a break-in sign: isolate (default), lockdown or email, and which addresses may
+   still SSH in during isolation.
+4. Optional: silence alarm URL, syslog server.
+
+Every question has a flag (`pahara setup --help`); `--yes` takes the defaults.
+
+Before changing anything, setup checks for systemd, auditd, nftables, valid settings and a working
+mail login, and lists every problem it finds. A refused login says why (e.g. Gmail needing an app
+password) and lets you retype it. Then it shows the full list of changes and asks to continue.
+
+It then writes the settings, creates the `pahara` service user, loads the audit rules, places the
+decoys, installs the audit timer, takes the baseline, starts the services and sends a test email.
+If any step fails, everything is rolled back. If you interrupt it with Ctrl-C, run
+`sudo pahara setup --remove`.
+
+Setup prints a recovery code once at the end. Keep it somewhere off the machine; it's needed to
+remove pahara if email stops working.
+
+If `/etc/server-audit.conf` (the older shell version) exists, its settings are used as defaults;
+anything you pass on the command line or type in takes priority.
+
+Re-running setup is safe and never accepts changes made in the meantime; use
+`pahara audit --accept` for that.
+
+## Hardening a new machine
+
+```
+sudo pahara harden                         list steps and their state
+sudo pahara harden --apply ssh firewall    apply steps (or --apply all)
+sudo pahara harden --confirm ssh           keep an SSH or firewall change (from a new login)
+sudo pahara harden --undo fail2ban         revert a step
+```
+
+| Step | Change |
+|---|---|
+| updates | automatic security updates (unattended-upgrades or dnf-automatic) |
+| firewall | ufw: deny incoming except SSH (rate-limited), Tailscale and services you keep |
+| ssh | key-only login, root only with a key, no X11/agent forwarding |
+| fail2ban | SSH bans that grow on repeat; never your own or Tailscale addresses |
+| kernel | sysctl settings checked by the hardening score (`/etc/sysctl.d/90-pahara.conf`) |
+| auditd | install auditd (re-run `pahara setup` after) |
+| time | clock sync |
+| io_uring | disable io_uring (opt-in, not in `all`) |
+
+Safeguards:
+
+- The firewall allows SSH and Tailscale first and keeps current listeners unless you say otherwise.
+  It does nothing on firewalld machines.
+- SSH hardening is refused if your account has no key.
+- `sshd -t` checks the new config before reload; open sessions stay.
+- SSH and firewall changes roll back after 10 minutes unless confirmed from a new login.
+- Changed files are backed up in `/var/lib/pahara/harden`.
+
+Docker-published ports bypass ufw. Bind them to `127.0.0.1` if they shouldn't be public.
+
+## Emails
+
+Subjects start with a severity mark: 🔴 break-in or critical, 🟠 important, 🟡 worth a look,
+🔵 information, 🟢 all clear.
+
+- **Alerts** (within ~15 s): alerts of the same kind are grouped, and each group says what
+  happened, whether it's likely a problem and what to do, with the raw lines at the end. Alerts from
+  inside a container name the container.
+- **Daily digest** at `alerts.digest_hour` (09:00): everything else, grouped and counted.
+- **Audit result** after every audit, including "all clear".
+- **Break-in sign** emails are sent immediately (see [Automatic response](#automatic-response)).
+
+Alerts cover new logins, root or password logins, decoys, suspicious commands, kernel modules,
+account/SSH/sudoers/PAM/startup/firewall changes, new ports or Tailscale devices, large uploads,
+connections to known attacker ports, programs running from temp dirs, USB storage, new outbound
+shells, wiped login records, forged log lines, and pahara's own health.
+
+Noise control:
+
+- Batches every 15 s, or every 10 minutes when more than 6 emails went out in the last hour.
+- An exact repeat within an hour goes to the digest.
+- Noisy kinds are capped at `alerts.per_day`; the rest go to the digest.
+- Break-in signs, logins, decoys, account and file changes, kernel events, serious commands and
+  pahara's health are always emailed.
+- `sudo pahara ack <id>` holds back one alert's repeats for 24 hours (never break-in signs).
+- Unsent mail is kept on disk and retried, including after restarts.
+
+### Silence alarm
+
+`heartbeat.url` is called every `heartbeat.every_minutes` (5) while the watch receives data and
+email and push channels work. If the machine, pahara or mail fails, the calls stop and the
+service alerts you. `heartbeat.audit_url` is called after each audit.
+
+## Push and webhooks
+
+Add a second channel so one failing mail account can't silence pahara. Both are outbound only.
+
+```toml
+[ntfy]
+url = "https://ntfy.example.org/your-topic"   # on ntfy.sh, use a reserved topic + token
+levels = ["urgent", "alert"]                  # also "digest"
+detail = "summary"
+
+[webhook]
+url = "https://hooks.example.org/pahara"
+levels = ["urgent", "alert"]
+detail = "summary"
+format = "json"                               # or "slack", "discord"
+```
+
+Secrets go in `secrets.toml`: `ntfy_token`, `webhook_secret`. With a secret, requests carry
+`X-Pahara-Timestamp` and `X-Pahara-Signature: sha256=<HMAC-SHA256(secret, timestamp + "." + body)>`.
+
+`detail = "summary"` sends only the machine, level, and alert kinds and counts; `"full"` sends what
+the email says. Three failures in a row are reported by email and pause the silence alarm.
+`sudo pahara test-notify` tests both.
+
+## Automatic response
+
+Triggers (each needs root to cause):
+
+- a decoy read by root in a terminal (a system search/copy tool like `grep -r` or `tar` gives an
+  alert instead)
+- a known attack tool running as root, identified by the executable the kernel reports
+- `/etc/ld.so.preload` being set
+- a new uid 0 account (one that already existed at install is only reported)
+
+Then:
+
+1. **Isolate** (`response.live = "isolate"`): all traffic is cut except SSH from
+   `response.isolate_allow_ssh_from`, Tailscale SSH, and the alert email. Without Tailscale and
+   without listed addresses, it locks down instead. Alternatives: `lockdown` (stops what
+   `[lockdown]` lists) or `email` (no action).
+2. Save evidence to `/var/lib/pahara/evidence/` (processes, connections, logins, the program).
+3. Optionally end the login session (`response.end_session`, off by default).
+4. Email immediately.
+
+Later signs are reported as "already responded".
+
+If it was you: `sudo pahara release` (isolation) or `sudo pahara unlock` (lockdown).
+If not: keep it isolated, snapshot the disk, rebuild from a clean image and rotate every credential.
+
+Isolation lasts until released or the machine restarts. `response.isolate_max_hours` sets a time
+limit.
+
+## Audit
+
+Checks:
+
+- Break-in signs: SSH keys, accounts, uid 0, setuid files, package-verified system files, sudoers,
+  startup files, `ld.so.preload`, miners and temp-dir programs, hidden processes and modules, SSH
+  settings, password logins.
+- Vulnerabilities with fixes: OS updates, Ubuntu Pro, pending kernel reboot, CPU flaws, programs on
+  old libraries, container images and app libraries (trivy).
+- Hardening score (0–100) with a fix for each failed check.
+- Kernel exploit surface, taint, eBPF programs, microcode, ECC errors, firmware, IOMMU, Thunderbolt.
+- Exposure: public ports, Tailscale ports/devices, containers with host access, Docker API on TCP.
+- Certificates (`[certs]`), backups (`[backups]`), outside port scan (`scan.outside_targets`).
+
+Results:
+
+- **Critical**: root-only intrusion signs (extra uid 0, `ld.so.preload`, modified system binaries,
+  hidden processes/modules, miner as root). Action per `response.on_critical` (`lockdown` or `email`).
+- **Needs your check**: root-only changes that may be yours (new keys, users, sudoers, setuid-root
+  files, SSH settings, password logins).
+- **Warnings**: vulnerabilities, hardening regressions, new ports, expiring certificates, stale
+  backups.
+
+After intended changes, `sudo pahara audit --accept` makes the current state the baseline.
+`sudo pahara audit --dry-run` runs an audit and prints the report without emailing.
+
+## Bans
+
+An address is banned for `autoban.hours` (24) after:
+
+- `autoban.ssh_fails` (5) failed SSH logins in 10 minutes (left to fail2ban if it runs)
+- blocked packets to `autoban.scan_ports` (10) ports in 2 minutes (needs ufw logging)
+- `autoban.web_hits` (3) web probes in 10 minutes in `autoban.web_logs`
+
+IPv6 bans cover the /64. Never banned: private, Tailscale and reserved ranges; addresses that logged
+in with a key; current SSH sessions; `autoban.never`; `response.isolate_allow_ssh_from`; the
+machine's own addresses, gateways and DNS; mail, alarm, push and log servers; `scan.outside_targets`.
+
+`sudo pahara bans`, `sudo pahara unban <ip>`.
+
+## Locked out
+
+| Situation | Fix |
+|---|---|
+| Banned | from another address, Tailscale or the console: `sudo pahara unban <ip>` |
+| Isolated | Tailscale or a listed address: `sudo pahara release`; or the console; or restart from the provider panel |
+| Lockdown stopped your tunnel | SSH, Tailscale or console: `sudo pahara unlock` |
+| `harden` change cut you off | wait 10 minutes, or from the console: `sudo pahara harden --undo <step>` |
+
+A lockdown never stops SSH, Tailscale or pahara, even if the settings name them.
+
+## Commands
+
+All need `sudo`.
+
+```
+pahara status                    services, last audit, hardening score, flags, bans
+pahara alerts [-n 30] [--all]    recent alerts with ids (--all: every event)
+pahara ack <id>                  hold back an alert's repeats for 24 h
+pahara audit [--dry-run]         run an audit now (--dry-run: print only)
+pahara audit --accept            accept the current state as baseline
+pahara check-config              check the settings
+pahara test-mail                 send a test email
+pahara test-notify               test ntfy and webhook
+pahara bans / unban <ip>         list or lift bans
+pahara release                   lift isolation
+pahara unlock                    lift a lockdown, restore saved crontabs
+pahara decoys list|install|remove
+pahara harden [--apply ...|--confirm STEP|--undo STEP]
+pahara setup [--remove]          set up, or switch off (emailed code)
+pahara purge [--backup]          uninstall (emailed code)
+pahara migrate                   import /etc/server-audit.conf
+pahara default-config            print all settings with defaults
+pahara timer-unit                print the audit timer
+```
+
+## Settings
+
+`/etc/pahara/config.toml`; `pahara default-config` prints every key. Unknown keys are errors.
+Secrets in `/etc/pahara/secrets.toml` (root, mode 600): `smtp_password`, `ntfy_token`,
+`webhook_secret`.
+
+After editing: `sudo systemctl restart pahara-analyzer pahara-collector pahara-responder`.
+Re-run `sudo pahara setup` after changing the schedule, decoys or remote logging.
+
+### [mail]
+| Key | Default | |
+|---|---|---|
+| smtp_url | `smtps://smtp.gmail.com:465` | `smtps://host:465` or `smtp://host:587` (STARTTLS) |
+| username | | SMTP login |
+| from | | sender (default: username) |
+| to | | recipients |
+
+### [schedule]
+| Key | Default | |
+|---|---|---|
+| every | `daily` | `daily`, `weekly`, `monthly` |
+| day | | weekly `mon`..`sun`, monthly `1`..`28` |
+| hour | 1 | 0–23 |
+| timezone | | IANA name; empty = system |
+
+### [alerts]
+| Key | Default | |
+|---|---|---|
+| per_day | 10 | cap per noisy kind |
+| digest_hour | 9 | digest time |
+| known_login_alert | false | alert on every login |
+
+### [response]
+| Key | Default | |
+|---|---|---|
+| on_critical | `lockdown` | audit: `lockdown` or `email` |
+| live | `isolate` | watch: `isolate`, `lockdown` or `email` |
+| end_session | false | also end the login session |
+| isolate_allow_ssh_from | [] | addresses/ranges allowed during isolation |
+| isolate_max_hours | 0 | 0 = until released |
+
+### [lockdown]
+| Key | Default | |
+|---|---|---|
+| stop_docker | true | stop running containers |
+| kill_names | `["cloudflared", "ngrok"]` | stop by exact name |
+| stop_units | [] | systemd units to stop |
+| kill_ports | [] | stop listeners on these TCP ports |
+| kill_patterns | [] | stop processes matching the command line |
+| crontab_users | [] | save and clear these crontabs |
+
+### [heartbeat]
+| Key | Default | |
+|---|---|---|
+| url | | silence alarm URL |
+| every_minutes | 5 | |
+| audit_url | | called after each audit |
+
+### [remote_syslog]
+| Key | Default | |
+|---|---|---|
+| target | | `host:port` |
+| tls | true | |
+
+### [decoys]
+| Key | Default | |
+|---|---|---|
+| enabled | true | |
+| count | 4 | random per machine |
+| in_homes | false | also in users' homes |
+| files | [] | fixed paths instead of random |
+| ignore_exe | tracker | programs allowed to read decoys |
+
+### [autoban]
+| Key | Default | |
+|---|---|---|
+| enabled | true | |
+| hours | 24 | |
+| ssh_fails | 5 | per 10 minutes |
+| scan_ports | 10 | per 2 minutes |
+| web_logs | [] | access logs to read |
+| web_hits | 3 | per 10 minutes |
+| never | [] | never ban these |
+
+### [outbound]
+| Key | Default | |
+|---|---|---|
+| enabled | true | learn outbound programs, report new ones |
+| learn_days | 3 | learning period |
+
+### [usb]
+| Key | Default | |
+|---|---|---|
+| alerts | true | |
+
+### [certs]
+| Key | Default | |
+|---|---|---|
+| hosts | [] | `host:port` to check |
+| files | [] | certificate files (globs allowed) |
+| warn_days | 21 | |
+
+### [backups]
+| Key | Default | |
+|---|---|---|
+| paths | [] | newest file must be recent and not much smaller |
+| max_age_hours | 26 | |
+| check_command | [] | e.g. `["restic", "-r", "/srv/restic", "check"]` |
+
+### [thresholds]
+| Key | Default | |
+|---|---|---|
+| net_tx_mb_hour | 3000 | large upload |
+| net_rx_mb_hour | 10000 | large download |
+| load_minutes | 15 | CPU hog duration |
+| disk_pct | 95 | |
+| disk_grow_gb_hour | 3 | |
+| ssh_fail_warn | 3000 | |
+| suspect_ports | 1337, 3333, 4444, … | attacker/miner ports |
+
+### [scan]
+| Key | Default | |
+|---|---|---|
+| vuln_paths | [] | extra paths for trivy |
+| outside_targets | [] | machines to port-scan |
+| outside_ports | [] | empty = ~60 common ports |
+
+If the scanned machines run pahara, add this machine to their `autoban.never`.
+
+## Files
+
+| Path | |
+|---|---|
+| `/usr/bin/pahara` | binary |
+| `/etc/pahara/config.toml` | settings (root, group `pahara`) |
+| `/etc/pahara/secrets.toml` | secrets (root only) |
+| `/var/lib/pahara/` | audit state, baseline, flags |
+| `/var/lib/pahara/evidence/` | evidence (root only) |
+| `/var/lib/pahara/watch/` | `events.log`, digest, mail queue |
+| `/var/lib/pahara/harden/` | backups from `harden` |
+| `/etc/audit/rules.d/05-pahara-decoys.rules` | decoy watch rules |
+| `/usr/lib/systemd/system/pahara-*` | units and timer |
+
+## Resource use
+
+The three services use under 15 MB of their own memory and under 0.5% CPU idle; each is capped at
+10% CPU and 100 MB (soft limit 80 MB). An audit takes a few minutes, mostly package verification
+and trivy. On busy build machines `pahara setup --no-commands` stops recording every command (and
+with it command and decoy detection).
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| No test email | `sudo pahara test-mail` shows the server error |
+| Unclear alert | `sudo pahara alerts --all` |
+| Repeating alert | `sudo pahara ack <id>`, or adjust `alerts.per_day` |
+| Audit flags your own change | `sudo pahara audit --accept` |
+| No decoy or command alerts | auditd not running: `sudo pahara harden --apply auditd`, then `sudo pahara setup` |
+| Backup tool trips a decoy | add it to `decoys.ignore_exe` |
+| A service shows `failed` | `sudo journalctl -u pahara-analyzer -n 50`; `sudo pahara check-config` |
+| Silence alarm fires, machine up | mail or a push channel is failing: `pahara status`, `test-mail`, `test-notify` |
+| No port-scan bans | enable ufw logging; firewalld isn't supported yet |
+
+If the settings file has an error, the watch keeps the last good settings and alerts you.
+
+## Uninstall
+
+```
+sudo pahara purge
+```
+
+Lifts any lockdown or isolation, removes bans, stops the services, removes decoys, audit rules and
+log forwarding, restores auditd's settings, deletes `/etc/pahara`, `/var/lib/pahara`, the `pahara`
+user and the package, then checks nothing is left.
+
+- Evidence, alert history and audit results are kept in `/root/pahara-records-<time>`
+  (`--delete-evidence` removes them too). `apt purge` keeps them as well.
+- It offers a full backup first (`/root/pahara-backup-<time>.tar.gz`, includes the mail password).
+  Restore with `sudo tar -xzf FILE -C /`.
+- It needs a code sent to the alert email (10 minutes, 3 tries), or the recovery code from setup.
+  `apt remove pahara` is refused unless `pahara purge` or `pahara setup --remove` approved it in
+  the last 10 minutes.
+- Only pahara's own fixed paths are deleted, each checked against system paths, symlinks and
+  ownership. Decoys are deleted only if unchanged.
+
+Stopping a pahara service without the code sends an email. Root can still kill everything at once;
+the silence alarm covers that.
+
+`setup --remove` (also needs the code) switches pahara off but keeps settings, logs and evidence.
