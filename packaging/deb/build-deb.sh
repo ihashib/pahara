@@ -23,7 +23,7 @@ Section: admin
 Priority: optional
 Recommends: auditd, nftables
 Suggests: rsyslog, rsyslog-gnutls, fwupd
-Homepage: https://github.com/OWNER/pahara
+Homepage: https://github.com/ihashib/pahara
 Description: light security agent: scheduled audit, live watch, careful response
  Audits the machine on a schedule (break-in signs, vulnerabilities with fixes, hardening score), watches it live,
  emails only what needs a person (plus one digest a day), and on near-certain break-in signs saves evidence and

@@ -43,9 +43,9 @@ Other distros, with the signed install script (fingerprint in SECURITY.md):
 
 ```
 v=X.Y.Z
-curl -fsSLO https://github.com/OWNER/pahara/releases/download/v$v/install.sh
-curl -fsSLO https://github.com/OWNER/pahara/releases/download/v$v/install.sh.sig
-curl -fsSLO https://raw.githubusercontent.com/OWNER/pahara/v$v/packaging/allowed_signers
+curl -fsSLO https://github.com/ihashib/pahara/releases/download/v$v/install.sh
+curl -fsSLO https://github.com/ihashib/pahara/releases/download/v$v/install.sh.sig
+curl -fsSLO https://raw.githubusercontent.com/ihashib/pahara/v$v/packaging/allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I release@pahara -n pahara-release -s install.sh.sig < install.sh
 sudo bash install.sh $v
 ```

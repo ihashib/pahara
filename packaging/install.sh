@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Install pahara from a GitHub release, checking the maintainers' signature before anything runs as root.
-# First check this script itself (the key's fingerprint is published in README.md, SECURITY.md and the project site):
-#   curl -fsSLO https://github.com/OWNER/pahara/releases/download/vX.Y.Z/install.sh
-#   curl -fsSLO https://github.com/OWNER/pahara/releases/download/vX.Y.Z/install.sh.sig
+# First check this script itself (the key's fingerprint is published in README.md, SECURITY.md and https://ihashib.github.io/pahara):
+#   curl -fsSLO https://github.com/ihashib/pahara/releases/download/vX.Y.Z/install.sh
+#   curl -fsSLO https://github.com/ihashib/pahara/releases/download/vX.Y.Z/install.sh.sig
 #   ssh-keygen -Y verify -f allowed_signers -I release@pahara -n pahara-release -s install.sh.sig < install.sh
 #   sudo bash install.sh X.Y.Z
 # The public key is written right here, so a tampered download can't bring its own key. The signed SHA256SUMS names
 # the version, so an older release can't be passed off as a newer one; installing an older version than the one
 # installed is refused unless ALLOW_DOWNGRADE=1.
 set -euo pipefail
-REPO=OWNER/pahara
+REPO=ihashib/pahara
 ALLOWED_SIGNERS='release@pahara namespaces="pahara-release" ssh-ed25519 PUBLIC_KEY_GOES_HERE'
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 for t in ssh-keygen sha256sum curl tar; do command -v $t >/dev/null || { echo "needs $t"; exit 1; }; done

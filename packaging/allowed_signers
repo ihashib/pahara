@@ -1,4 +1,4 @@
-# The maintainers' release signing key (ssh-keygen -Y verify -f allowed_signers ...). Its fingerprint is also published
-# in SECURITY.md, README.md and on the project site. To be filled in with the first release (the key is made on a
-# hardware token once the project has its name); until then nothing verifies against it.
+# Release signing key (ssh-keygen -Y verify -f allowed_signers ...). The fingerprint is also in SECURITY.md,
+# README.md and on https://ihashib.github.io/pahara. Filled in with the first release (the key lives on a
+# hardware token); until then nothing verifies against it.
 release@pahara namespaces="pahara-release" ssh-ed25519 PUBLIC_KEY_GOES_HERE

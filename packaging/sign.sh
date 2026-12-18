@@ -12,7 +12,7 @@ set -euo pipefail
 key=${1:?private key}; dir=${2:?folder with the release files}
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$dir"
-repo=${PAHARA_REPO:-OWNER/pahara}
+repo=${PAHARA_REPO:-ihashib/pahara}
 ver=$(sed -n 's/^# pahara \(.*\)$/\1/p' SHA256SUMS | head -1)
 echo "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "SHA256SUMS names no valid version"; exit 1; }
 sha256sum --quiet -c SHA256SUMS

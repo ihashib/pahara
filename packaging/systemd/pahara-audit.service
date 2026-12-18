@@ -1,6 +1,6 @@
 [Unit]
 Description=pahara scheduled security audit
-Documentation=https://github.com/OWNER/pahara
+Documentation=https://github.com/ihashib/pahara
 After=network-online.target
 Wants=network-online.target
 

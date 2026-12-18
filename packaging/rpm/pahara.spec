@@ -5,7 +5,7 @@ Version:        %{ver}
 Release:        1
 Summary:        Light security agent: scheduled audit, live watch, careful response
 License:        Apache-2.0
-URL:            https://github.com/OWNER/pahara
+URL:            https://github.com/ihashib/pahara
 Source0:        pahara-%{ver}-%{_arch}.tar.gz
 Recommends:     audit
 Recommends:     nftables

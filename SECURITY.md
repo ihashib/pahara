@@ -30,10 +30,10 @@ Out of scope:
 
 Releases are signed with an SSH key kept on a hardware token, never in CI.
 
-Fingerprint: `SHA256:<published with the first release>`
+Fingerprint: `SHA256:<published with the first release>` (also on https://ihashib.github.io/pahara)
 
 ```
 ssh-keygen -Y verify -f allowed_signers -I release@pahara -n pahara-release -s SHA256SUMS.sig < SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-gh attestation verify <file> --repo OWNER/pahara
+gh attestation verify <file> --repo ihashib/pahara
 ```

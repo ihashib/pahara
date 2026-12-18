@@ -2,8 +2,8 @@
 
 The release key is an SSH key on a hardware token (`ssh-keygen -t ed25519-sk`) and never touches
 CI. Its public half is in `packaging/install.sh` and `packaging/allowed_signers`; the fingerprint is
-published in README.md, SECURITY.md and on the project site. Key changes are announced in all three
-and signed with the old key.
+published in README.md, SECURITY.md and on the project page (https://ihashib.github.io/pahara).
+Key changes are announced in all three and signed with the old key.
 
 ## Steps
 
