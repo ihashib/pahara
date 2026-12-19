@@ -42,6 +42,20 @@ pub struct Config {
     pub owners: Vec<Owner>,
 }
 
+/// A public IPv4 address (not private, loopback, link-local, Tailscale/CGNAT or reserved): one that
+/// can stand for many people.
+fn shared_maybe(a: std::net::Ipv4Addr) -> bool {
+    let o = a.octets();
+    !(a.is_private()
+        || a.is_loopback()
+        || a.is_link_local()
+        || a.is_unspecified()
+        || a.is_broadcast()
+        || a.is_documentation()
+        || (o[0] == 100 && (64..128).contains(&o[1]))
+        || o[0] >= 224)
+}
+
 /// `server`: a quiet production machine; anything unusual matters. `workstation`: people work on
 /// it (a laptop, a dev machine); owners' own work is quieter, break-in signs are not.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
@@ -415,6 +429,8 @@ impl Default for Decoys {
 pub struct Autoban {
     pub enabled: bool,
     pub hours: u32,
+    /// Web-probe bans are shorter: the address may be shared by many visitors (carrier-grade NAT).
+    pub web_hours: u32,
     pub ssh_fails: u32,
     pub scan_ports: u32,
     pub web_logs: Vec<String>,
@@ -428,6 +444,7 @@ impl Default for Autoban {
         Self {
             enabled: true,
             hours: 24,
+            web_hours: 1,
             ssh_fails: 5,
             scan_ports: 10,
             web_logs: vec![],
@@ -617,6 +634,18 @@ impl Config {
     /// Warnings that aren't errors.
     pub fn notes(&self) -> Vec<String> {
         let mut n = vec![];
+        // a public IPv4 address is often a whole ISP's (carrier-grade NAT, mobile data, an office)
+        for a in &self.response.isolate_allow_ssh_from {
+            let net = a
+                .parse::<IpNet>()
+                .ok()
+                .or_else(|| a.parse::<IpAddr>().ok().map(IpNet::from));
+            if let Some(IpNet::V4(v4)) = net
+                && shared_maybe(v4.addr())
+            {
+                n.push(format!("response.isolate_allow_ssh_from: {a} is a public IPv4 address; mobile and home ISPs often put many customers behind one, and all of them could reach SSH during isolation. Tailscale identifies you instead of your address."));
+            }
+        }
         for (name, url, detail) in [
             ("ntfy", &self.ntfy.url, self.ntfy.detail),
             ("webhook", &self.webhook.url, self.webhook.detail),
@@ -1020,6 +1049,22 @@ mod tests {
         // settings written before profiles existed
         assert_eq!(Config::parse("").unwrap().profile, Profile::Server);
         assert_eq!(Config::for_profile(Profile::Server), Config::default());
+    }
+
+    #[test]
+    fn a_public_ipv4_in_the_isolation_list_is_flagged() {
+        let mut c = Config::default();
+        c.response.isolate_allow_ssh_from = vec![
+            "45.1.2.9".into(),
+            "198.51.100.7".into(),
+            "100.64.0.7".into(),
+            "10.0.0.0/8".into(),
+            "2001:db8::1".into(),
+        ];
+        let n = c.notes();
+        let flagged: Vec<&String> = n.iter().filter(|x| x.contains("isolate_allow")).collect();
+        assert_eq!(flagged.len(), 1, "{n:?}");
+        assert!(flagged[0].contains("45.1.2.9"));
     }
 
     fn ok() -> Config {

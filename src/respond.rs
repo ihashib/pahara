@@ -27,6 +27,9 @@ pub enum Request {
     Ban {
         ip: IpAddr,
         reason: String,
+        /// What it blocks: one address can be many people (carrier-grade NAT).
+        #[serde(default)]
+        scope: Scope,
     },
     Unban {
         ip: IpAddr,
@@ -201,7 +204,7 @@ pub fn serve(cfg: &Config, o: &Opts) -> Result<()> {
 
 fn handle(cfg: &Config, state: &Path, req: Request) -> Reply {
     let r = match req {
-        Request::Ban { ip, reason } => ban(cfg, ip, &reason),
+        Request::Ban { ip, reason, scope } => ban(cfg, ip, &reason, scope),
         Request::Unban { ip } => unban(ip),
         Request::Isolate {} => isolate(cfg, state),
         Request::Release {} => release(state),
@@ -445,20 +448,36 @@ pub fn never_ban(cfg: &Config, ip: &IpAddr) -> Option<String> {
         .map(|p| format!("is logged in over SSH now: {p}"))
 }
 
-const BAN_SETS: &str = "  set banned4 { type ipv4_addr; flags timeout; }\n  set banned6 { type ipv6_addr; flags interval, timeout; }\n  chain input { type filter hook input priority -5; policy accept; ip saddr @banned4 drop; ip6 saddr @banned6 drop; }\n  chain forward { type filter hook forward priority -5; policy accept; ip saddr @banned4 drop; ip6 saddr @banned6 drop; }\n";
-
 fn ensure_ban_table() -> Result<()> {
-    let six = run(
-        "nft",
-        &["list", "set", "inet", BAN_TABLE, "banned6"],
-        secs(10),
-    );
-    if six.ok && six.stdout.contains("interval") {
+    let ports = ssh_ports()
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let now = run("nft", &["list", "table", "inet", BAN_TABLE], secs(10));
+    if now.ok
+        && ["sshban6", "webban6", "sshports"]
+            .iter()
+            .all(|x| now.stdout.contains(x))
+    {
+        // current layout: keep the bans, refresh the SSH ports
+        let o = run_input(
+            "nft",
+            &["-f", "-"],
+            &format!(
+                "flush set inet {BAN_TABLE} sshports\nadd element inet {BAN_TABLE} sshports {{ {ports} }}\n"
+            ),
+            secs(10),
+        );
+        if !o.ok {
+            bail!("nft refused the SSH ports: {}", o.stderr.trim());
+        }
         return Ok(());
     }
-    // missing or old layout (per-address IPv6): rebuild in one step, dropping old temporary bans
+    // missing or old layout: rebuild in one step (temporary bans start over)
     let rules = format!(
-        "table inet {BAN_TABLE} {{}}\ndelete table inet {BAN_TABLE}\ntable inet {BAN_TABLE} {{\n{BAN_SETS}}}\n"
+        "table inet {BAN_TABLE} {{}}\ndelete table inet {BAN_TABLE}\ntable inet {BAN_TABLE} {{\n{}}}\nadd element inet {BAN_TABLE} sshports {{ {ports} }}\n",
+        ban_table()
     );
     let o = run_input("nft", &["-f", "-"], &rules, secs(20));
     if !o.ok {
@@ -467,15 +486,59 @@ fn ensure_ban_table() -> Result<()> {
     Ok(())
 }
 
-/// Set name and element text for a ban, built from a parsed address so it can't contain nft syntax.
-fn ban_element(ip: IpAddr) -> (&'static str, String) {
-    match ban_net(ip) {
-        IpNet::V4(n) => ("banned4", n.addr().to_string()),
-        n @ IpNet::V6(_) => ("banned6", n.to_string()),
+/// What a ban blocks. One IPv4 address can be a whole mobile network (carrier-grade NAT), so a
+/// ban blocks no more than the attack needs: SSH guessing loses SSH, web probing loses the web
+/// ports (for less time), a port scan loses everything but the web ports.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    Ssh,
+    Web,
+    #[default]
+    All,
+}
+
+impl Scope {
+    fn set(self) -> &'static str {
+        match self {
+            Scope::Ssh => "sshban",
+            Scope::Web => "webban",
+            Scope::All => "banned",
+        }
     }
 }
 
-fn ban(cfg: &Config, ip: IpAddr, reason: &str) -> Result<String> {
+pub const WEB_PORTS: &str = "80, 443";
+
+/// The ban table: one set pair per scope, and the SSH ports (filled in separately).
+fn ban_table() -> String {
+    let mut t = String::from("  set sshports { type inet_service; }\n");
+    for s in ["banned", "sshban", "webban"] {
+        t += &format!(
+            "  set {s}4 {{ type ipv4_addr; flags timeout; }}\n  set {s}6 {{ type ipv6_addr; flags interval, timeout; }}\n"
+        );
+    }
+    t += &format!(
+        "  chain input {{ type filter hook input priority -5; policy accept; \
+         ip saddr @sshban4 tcp dport @sshports drop; ip6 saddr @sshban6 tcp dport @sshports drop; \
+         ip saddr @webban4 meta l4proto {{ tcp, udp }} th dport {{ {WEB_PORTS} }} drop; ip6 saddr @webban6 meta l4proto {{ tcp, udp }} th dport {{ {WEB_PORTS} }} drop; \
+         ip saddr @banned4 meta l4proto {{ tcp, udp }} th dport {{ {WEB_PORTS} }} accept; ip6 saddr @banned6 meta l4proto {{ tcp, udp }} th dport {{ {WEB_PORTS} }} accept; \
+         ip saddr @banned4 drop; ip6 saddr @banned6 drop; }}\n"
+    );
+    // forwarded traffic is containers': their websites
+    t += "  chain forward { type filter hook forward priority -5; policy accept; ip saddr @webban4 drop; ip6 saddr @webban6 drop; ip saddr @banned4 drop; ip6 saddr @banned6 drop; }\n";
+    t
+}
+
+/// Set name and element text for a ban, built from a parsed address so it can't contain nft syntax.
+fn ban_element(ip: IpAddr, scope: Scope) -> (String, String) {
+    match ban_net(ip) {
+        IpNet::V4(n) => (format!("{}4", scope.set()), n.addr().to_string()),
+        n @ IpNet::V6(_) => (format!("{}6", scope.set()), n.to_string()),
+    }
+}
+
+fn ban(cfg: &Config, ip: IpAddr, reason: &str, scope: Scope) -> Result<String> {
     if !cfg.autoban.enabled {
         bail!("autoban is off");
     }
@@ -484,7 +547,11 @@ fn ban(cfg: &Config, ip: IpAddr, reason: &str) -> Result<String> {
         return Ok(format!("not banned ({why}): {ip}"));
     }
     ensure_ban_table()?;
-    let (set, el) = ban_element(ip);
+    let (set, el) = ban_element(ip, scope);
+    let hours = match scope {
+        Scope::Web => cfg.autoban.web_hours.max(1),
+        _ => cfg.autoban.hours.max(1),
+    };
     let o = run(
         "nft",
         &[
@@ -492,37 +559,47 @@ fn ban(cfg: &Config, ip: IpAddr, reason: &str) -> Result<String> {
             "element",
             "inet",
             BAN_TABLE,
-            set,
-            &format!("{{ {el} timeout {}h }}", cfg.autoban.hours.max(1)),
+            &set,
+            &format!("{{ {el} timeout {hours}h }}"),
         ],
         secs(10),
     );
     if !o.ok && !o.stderr.contains("exists") {
         bail!("nft: {}", o.stderr.trim());
     }
+    let what = match scope {
+        Scope::Ssh => "from SSH",
+        Scope::Web => "from the web ports",
+        Scope::All => "from everything but the web ports",
+    };
     let text = format!(
-        "banned {el} for {} h: {reason} (if that's you: sudo pahara unban {el} from another address, Tailscale or the provider's console)",
-        cfg.autoban.hours.max(1)
+        "banned {el} {what} for {hours} h: {reason} (if that's you: sudo pahara unban {el} from another address, Tailscale or the provider's console)"
     );
     sys::syslog("pahara-responder", 4, &text);
     Ok(text)
 }
 
 fn unban(ip: IpAddr) -> Result<String> {
-    let (set, el) = ban_element(ip);
-    let o = run(
-        "nft",
-        &[
-            "delete",
-            "element",
-            "inet",
-            BAN_TABLE,
-            set,
-            &format!("{{ {el} }}"),
-        ],
-        secs(10),
-    );
-    if !o.ok {
+    let mut lifted = false;
+    let mut el = String::new();
+    for scope in [Scope::All, Scope::Ssh, Scope::Web] {
+        let (set, e) = ban_element(ip, scope);
+        el = e;
+        lifted |= run(
+            "nft",
+            &[
+                "delete",
+                "element",
+                "inet",
+                BAN_TABLE,
+                &set,
+                &format!("{{ {el} }}"),
+            ],
+            secs(10),
+        )
+        .ok;
+    }
+    if !lifted {
         bail!("{el} is not banned");
     }
     Ok(format!("{el} let back in"))
@@ -530,13 +607,23 @@ fn unban(ip: IpAddr) -> Result<String> {
 
 pub fn bans() -> String {
     let mut out = String::new();
-    for set in ["banned4", "banned6"] {
-        let o = run("nft", &["list", "set", "inet", BAN_TABLE, set], secs(10));
-        if let Some(el) = o.stdout.split("elements = {").nth(1) {
-            for e in el.split('}').next().unwrap_or("").split(',') {
-                let e = e.trim();
-                if !e.is_empty() {
-                    out += &format!("{e}\n");
+    for (set, what) in [
+        ("banned", "all but web"),
+        ("sshban", "SSH"),
+        ("webban", "web"),
+    ] {
+        for fam in ["4", "6"] {
+            let o = run(
+                "nft",
+                &["list", "set", "inet", BAN_TABLE, &format!("{set}{fam}")],
+                secs(10),
+            );
+            if let Some(el) = o.stdout.split("elements = {").nth(1) {
+                for e in el.split('}').next().unwrap_or("").split(',') {
+                    let e = e.trim();
+                    if !e.is_empty() {
+                        out += &format!("{e}  ({what})\n");
+                    }
                 }
             }
         }
@@ -1433,13 +1520,43 @@ mod tests {
     #[test]
     fn bans_cover_the_address_or_its_ipv6_64() {
         assert_eq!(
-            ban_element("::ffff:45.33.32.156".parse().unwrap()),
-            ("banned4", "45.33.32.156".into())
+            ban_element("::ffff:45.33.32.156".parse().unwrap(), Scope::All),
+            ("banned4".into(), "45.33.32.156".into())
         );
         assert_eq!(
-            ban_element("2001:db8:1:2:3:4:5:6".parse().unwrap()),
-            ("banned6", "2001:db8:1:2::/64".into())
+            ban_element("2001:db8:1:2:3:4:5:6".parse().unwrap(), Scope::Ssh),
+            ("sshban6".into(), "2001:db8:1:2::/64".into())
         );
+    }
+
+    #[test]
+    fn a_ban_blocks_only_what_the_attack_needs() {
+        let t = ban_table();
+        assert!(
+            t.contains("ip saddr @sshban4 tcp dport @sshports drop"),
+            "{t}"
+        );
+        assert!(
+            t.contains("ip saddr @webban4 meta l4proto { tcp, udp } th dport { 80, 443 } drop")
+        );
+        // a scanner's address may be shared by real visitors: the web ports stay open to it
+        let i = t
+            .find("@banned4 meta l4proto { tcp, udp } th dport { 80, 443 } accept")
+            .unwrap();
+        assert!(i < t.find("ip saddr @banned4 drop").unwrap());
+        // SSH bans don't touch forwarded (container) traffic
+        let fwd = t.lines().find(|l| l.contains("chain forward")).unwrap();
+        assert!(!fwd.contains("sshban"));
+        // old requests (no scope) still parse, as a full ban
+        let r: Request =
+            serde_json::from_str(r#"{"do":"ban","ip":"192.0.2.1","reason":"x"}"#).unwrap();
+        assert!(matches!(
+            r,
+            Request::Ban {
+                scope: Scope::All,
+                ..
+            }
+        ));
     }
 
     #[test]

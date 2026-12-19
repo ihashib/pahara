@@ -39,6 +39,7 @@ for ip in 203.0.113.9 198.51.100.5 10.0.0.5 2001:db8:5:6::9 ::ffff:203.0.113.20;
 sleep 4
 bans=$($B bans)
 echo "$bans" | grep -q "203.0.113.9" && ok "3 web probes -> 203.0.113.9 banned (nftables, with timeout)" || no "not banned: [$bans] $(tail -2 /tmp/analyzer.log)"
+echo "$bans" | grep "203.0.113.9" | grep -q "timeout 1h.*(web)" && ok "a web prober loses only the web ports, for an hour (shared addresses)" || no "web ban scope: [$bans]"
 echo "$bans" | grep -q "198.51.100.5" && no "never-ban range was banned" || ok "never-ban range left alone"
 echo "$bans" | grep -q "10.0.0.5" && no "private address banned" || ok "private address left alone"
 echo "$bans" | grep -q "2001:db8:5:6::/64" && ok "IPv6 probe -> its whole /64 banned" || no "IPv6 /64 not banned: [$bans] $(tail -3 /tmp/responder.log)"

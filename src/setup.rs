@@ -248,6 +248,9 @@ fn review(plan: &Plan, no_commands: bool) -> String {
     if c.response.live == crate::config::Live::Lockdown {
         out += &format!("A lockdown stops: {lockdown}.\n");
     }
+    for n in c.notes() {
+        out += &format!("Note: {n}\n");
+    }
     out += "Nothing else is changed. If any step fails, every step is undone.";
     out
 }

@@ -321,17 +321,24 @@ After intended changes, `sudo pahara audit --accept` makes the current state the
 
 ## Bans
 
-An address is banned for `autoban.hours` (24) after:
+One IPv4 address can stand for a whole mobile network or office (carrier-grade NAT), so a ban blocks
+only what the attack needs:
 
-- `autoban.ssh_fails` (5) failed SSH logins in 10 minutes (left to fail2ban if it runs)
-- blocked packets to `autoban.scan_ports` (10) ports in 2 minutes (needs ufw logging)
-- `autoban.web_hits` (3) web probes in 10 minutes in `autoban.web_logs`
+| After | Blocked | For |
+|---|---|---|
+| `autoban.ssh_fails` (5) failed SSH logins in 10 minutes (left to fail2ban if it runs) | SSH ports | `autoban.hours` (24) |
+| `autoban.web_hits` (3) web probes in 10 minutes in `autoban.web_logs` | web ports (80, 443) | `autoban.web_hours` (1) |
+| blocked packets to `autoban.scan_ports` (10) ports in 2 minutes (needs ufw logging) | everything but the web ports | `autoban.hours` |
 
 IPv6 bans cover the /64. Never banned: private, Tailscale and reserved ranges; addresses that logged
 in with a key; current SSH sessions; `autoban.never`; `response.isolate_allow_ssh_from`; the
 machine's own addresses, gateways and DNS; mail, alarm, push and log servers; `scan.outside_targets`.
 
 `sudo pahara bans`, `sudo pahara unban <ip>`.
+
+Behind a shared IPv4 address (a NAT VPS, a home router): listeners on the machine's private
+address count as exposed, and isolation and SSH bans follow the ports sshd listens on, so nothing
+needs setting.
 
 ## Locked out
 
@@ -453,7 +460,8 @@ Re-run `sudo pahara setup` after changing the schedule, decoys or remote logging
 | Key | Default | |
 |---|---|---|
 | enabled | true | |
-| hours | 24 | |
+| hours | 24 | SSH and scan bans |
+| web_hours | 1 | web-probe bans (shared addresses carry real visitors) |
 | ssh_fails | 5 | per 10 minutes |
 | scan_ports | 10 | per 2 minutes |
 | web_logs | [] | access logs to read |

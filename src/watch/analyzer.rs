@@ -448,7 +448,11 @@ impl Analyzer {
                         .add(&ip, 0, Duration::from_secs(600), need as usize)
                         .len() as u32;
                     if n >= need {
-                        self.ban(&ip, format!("{n} web attack probes in 10 min"));
+                        self.ban(
+                            &ip,
+                            format!("{n} web attack probes in 10 min"),
+                            crate::respond::Scope::Web,
+                        );
                     }
                 }
                 vec![]
@@ -501,7 +505,11 @@ impl Analyzer {
                         .add(&ip, 0, Duration::from_secs(600), need as usize)
                         .len() as u32;
                     if n >= need {
-                        self.ban(&ip, format!("{n} failed SSH logins in 10 min"));
+                        self.ban(
+                            &ip,
+                            format!("{n} failed SSH logins in 10 min"),
+                            crate::respond::Scope::Ssh,
+                        );
                     }
                 }
             }
@@ -515,7 +523,11 @@ impl Analyzer {
                     .map(|(_, p)| *p)
                     .collect();
                 if ports.len() >= need {
-                    self.ban(&ip, format!("port scan ({} ports in 2 min)", ports.len()));
+                    self.ban(
+                        &ip,
+                        format!("port scan ({} ports in 2 min)", ports.len()),
+                        crate::respond::Scope::All,
+                    );
                 }
             }
             Find::Partial {
@@ -1394,7 +1406,7 @@ impl Analyzer {
     }
 
     /// Ask the responder to ban an address that crossed a threshold, unless spared.
-    fn ban(&mut self, ip: &str, reason: String) {
+    fn ban(&mut self, ip: &str, reason: String, scope: crate::respond::Scope) {
         if !self.cfg.autoban.enabled {
             return;
         }
@@ -1423,6 +1435,7 @@ impl Analyzer {
             &crate::respond::Request::Ban {
                 ip: addr,
                 reason: reason.clone(),
+                scope,
             },
         );
         self.tiers.note(
