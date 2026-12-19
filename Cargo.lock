@@ -540,6 +540,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "pahara"
+version = "0.1.0-dev"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "clap",
+ "idna_adapter",
+ "ipnet",
+ "jiff",
+ "landlock",
+ "lettre",
+ "libc",
+ "regex",
+ "rustix",
+ "rustls",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "toml",
+ "ureq",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -708,30 +732,6 @@ dependencies = [
  "ring",
  "rustls-pki-types",
  "untrusted",
-]
-
-[[package]]
-name = "pahara"
-version = "0.1.0-dev"
-dependencies = [
- "anyhow",
- "aws-lc-rs",
- "clap",
- "idna_adapter",
- "ipnet",
- "jiff",
- "landlock",
- "lettre",
- "libc",
- "regex",
- "rustix",
- "rustls",
- "seccompiler",
- "serde",
- "serde_json",
- "thiserror",
- "toml",
- "ureq",
 ]
 
 [[package]]
