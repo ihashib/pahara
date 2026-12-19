@@ -32,6 +32,10 @@ jobs:
           docker run --rm --network none --memory 512m --cap-add SYS_PTRACE \
             -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/pentest-checks.sh:/opt/t.sh:ro" \
             ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
+          # profiles-checks: the workstation profile, agents and owner sessions (SYS_PTRACE as above)
+          docker run --rm --network none --memory 512m --cap-add SYS_PTRACE \
+            -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/profiles-checks.sh:/opt/t.sh:ro" \
+            ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
           for t in root-checks audit-checks watch-checks decoy-checks; do
             docker run --rm --network none --memory 512m \
               -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/$t.sh:/opt/t.sh:ro" \

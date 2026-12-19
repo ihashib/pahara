@@ -219,6 +219,87 @@ fn watch_protected(cfg: &Config) -> Arc<Mutex<BTreeMap<IpAddr, &'static str>>> {
 
 // ---------- main loop and socket ----------
 
+/// Run saved logs through the rules, offline: nothing is sent and nothing acts. What would be
+/// emailed and what would only reach the digest, by kind. `audit`: auditd lines; `journal`:
+/// `journalctl -o json` lines. Agent tags are added live by the collector, so a saved log's
+/// commands count as their account's, not an agent's.
+pub fn replay(cfg: Config, audit: &str, journal: &str) -> Result<String> {
+    let dir = std::env::temp_dir().join(format!("pahara-replay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("out"))?;
+    let profile = if cfg.workstation() {
+        "workstation"
+    } else {
+        "server"
+    };
+    let mut a = Analyzer::new(
+        cfg,
+        None,
+        &Opts {
+            socket: dir.join("sock"),
+            state: dir.clone(),
+            decoys: dir.join("decoys"),
+            homes: dir.join("homes.map"),
+            outbox: Some(dir.join("out")),
+            responder: dir.join("no-responder"),
+            config_warning: None,
+        },
+    );
+    let (mut na, mut nj) = (0, 0);
+    for l in audit.lines() {
+        a.handle(Msg::Audit { line: l.into() });
+        na += 1;
+    }
+    for l in journal.lines() {
+        a.handle(Msg::Journal { line: l.into() });
+        nj += 1;
+    }
+    let log = std::fs::read_to_string(dir.join("events.log")).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut emailed: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut noted: BTreeMap<String, usize> = BTreeMap::new();
+    for l in log.lines() {
+        // "date time+zone  TAG  text"
+        let after = l.splitn(3, ' ').nth(2).unwrap_or("").trim_start();
+        let (tag, rest) = after.split_once(' ').unwrap_or((after, ""));
+        let rest = rest.trim();
+        if tag == "ALERT" {
+            let (cat, text) = rest.split_once(": ").unwrap_or(("", rest));
+            let title = if cat.contains('[') {
+                rest.to_string() // a break-in sign's subject
+            } else {
+                super::explain::explain(cat, text).title
+            };
+            let e = emailed
+                .entry(title)
+                .or_insert((0, text.chars().take(160).collect()));
+            e.0 += 1;
+        } else if !tag.is_empty() && tag != "mail" {
+            *noted.entry(tag.to_string()).or_default() += 1;
+        }
+    }
+    let total: usize = emailed.values().map(|v| v.0).sum();
+    let mut o = format!(
+        "Replayed {na} audit lines and {nj} journal lines as a {profile}.\nEmailed alerts: {total}   Digest notes: {}\n",
+        noted.values().sum::<usize>()
+    );
+    let mut by: Vec<_> = emailed.into_iter().collect();
+    by.sort_by(|x, y| y.1.0.cmp(&x.1.0));
+    if !by.is_empty() {
+        o += "\nEmailed, by kind (count, example)\n";
+        for (title, (n, ex)) in by {
+            o += &format!("{n:>6}  {title}\n        {ex}\n");
+        }
+    }
+    if !noted.is_empty() {
+        o += "\nDigest notes, by category\n";
+        for (c, n) in noted {
+            o += &format!("{n:>6}  {c}\n");
+        }
+    }
+    Ok(o)
+}
+
 pub fn run_analyzer(cfg: Config, secrets: Option<Secrets>, o: Opts) -> Result<()> {
     std::fs::create_dir_all(&o.state)?;
     let _ = std::fs::remove_file(&o.socket);

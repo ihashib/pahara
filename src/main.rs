@@ -283,6 +283,19 @@ enum Command {
     /// Apply the analyzer sandbox and test it (tests, support).
     #[command(hide = true)]
     SandboxSelftest { state: PathBuf },
+    /// Run saved logs through the rules offline and count what would be emailed (tuning).
+    #[command(hide = true)]
+    Replay {
+        /// auditd log (audit.log).
+        #[arg(long)]
+        audit: Option<PathBuf>,
+        /// `journalctl -o json` output.
+        #[arg(long)]
+        journal: Option<PathBuf>,
+        /// Judge as this profile instead of the settings' one.
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Protection state, responses, email health, services, last audit.
     Status {
         #[arg(long, default_value = audit::STATE_DIR)]
@@ -719,6 +732,33 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let r = sys::read_capped(&state.join("last-report.txt"), 4 << 20)
                 .context("no audit report yet (sudo pahara audit runs one)")?;
             print!("{r}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Replay {
+            audit,
+            journal,
+            profile,
+        } => {
+            let mut c = Config::load(&cli.config).unwrap_or_default();
+            match profile.as_deref() {
+                Some("workstation") => c.profile = pahara::config::Profile::Workstation,
+                Some("server") => c.profile = pahara::config::Profile::Server,
+                Some(p) => anyhow::bail!("--profile is server or workstation, not {p}"),
+                None => {}
+            }
+            let read = |p: &Option<PathBuf>| -> Result<String> {
+                Ok(match p {
+                    Some(p) => String::from_utf8_lossy(
+                        &std::fs::read(p).with_context(|| format!("reading {}", p.display()))?,
+                    )
+                    .into_owned(),
+                    None => String::new(),
+                })
+            };
+            print!(
+                "{}",
+                watch::analyzer::replay(c, &read(&audit)?, &read(&journal)?)?
+            );
             Ok(ExitCode::SUCCESS)
         }
         Command::Bans => {
