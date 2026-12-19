@@ -41,6 +41,11 @@ privileges. The responder can change the firewall and stop processes but accepts
 from the analyzer's uid. The audit hands its report to the analyzer so root never reads a mail
 server's reply.
 
+The collector tags each audit record with its container and its AI agent (walking `/proc` up from
+the process, `agents::Tagger`), remembering recent tags by pid so a child of an exited parent keeps
+them. Reads of `/proc/PID/cmdline` and `environ` go through `sys::read_proc_memory` (300 ms, own
+thread): a process can back that memory with a stalled FUSE file.
+
 CLI commands that affect a running part go through its socket or the spool.
 
 ## Invariants
@@ -104,6 +109,9 @@ analyzer through the spool (`spool::hand_over`); stale hand-offs are sent by the
 | `tls.rs` | AWS-LC as the rustls provider |
 | `mail.rs` | SMTP, login check, refusal hints |
 | `guard.rs` | emailed removal codes, recovery code, stop alert |
+| `owners.rs` | `[[owner]]`: keys from authorized_keys, add/remove |
+| `homes.rs` | audit watches on credential and startup files in homes (refresh, map, expected readers) |
+| `status.rs` | `status`, `agents` |
 | `watch/collector.rs` | log followers, inotify, facts, bounded queue |
 | `watch/detect.rs` | live rules |
 | `watch/analyzer.rs` | findings → actions, outbound learning, protected hosts |
@@ -111,7 +119,9 @@ analyzer through the spool (`spool::hand_over`); stale hand-offs are sent by the
 | `watch/explain.rs` | plain-language alert text, severity marks |
 | `watch/notify.rs` | ntfy and webhook |
 | `watch/spool.rs` | audit/CLI → analyzer hand-off |
-| `respond.rs` | responder: bans, isolation, evidence, end-session |
+| `watch/agents.rs` | agent recognition, tagging, workspaces, `judge` |
+| `watch/view.rs` | `alerts` list and single-alert view |
+| `respond.rs` | responder: scoped bans, isolation, evidence, end-session, agent freeze |
 | `lockdown.rs` | lock/unlock |
 | `decoys.rs` | decoy placement and removal |
 | `audit/` | runner, break-in signs, vulns, hardening, extras |
@@ -175,7 +185,10 @@ dirs. `pahara sandbox-selftest` and `tests/systemd/analyzer-sandbox.sh` verify t
 | `/var/lib/pahara/evidence/` | root 0700 | evidence |
 | `/var/lib/pahara/decoys*` | root | decoy map, hashes and identities, created dirs |
 | `/var/lib/pahara/collector/snap/` | root | file snapshots |
-| `/var/lib/pahara/watch/` | pahara 0700 | events log, digest, queue, learned state, spool |
+| `/var/lib/pahara/watch/` | pahara 0700 | events log, digest, queue, learned state, spool, `agents.log`, `homes.map` |
+| `/var/lib/pahara/frozen-agents.json` | root 0600 | frozen agents and their pids |
+| `/var/lib/pahara/last-report.txt` | root 0600 | last audit report (`pahara report`) |
+| `/etc/audit/rules.d/06-pahara-homes.rules` | root | credential/startup file watches |
 | `/var/lib/pahara/harden/` | root | `harden` backups |
 | `/run/pahara-authorized` | root | stop/removal approval (10 min) |
 
@@ -212,6 +225,15 @@ Isolation (`isolate_rules`, table `inet pahara_isolate`, default drop): loopback
 analyzer's uid to DNS and the alert ports only. Forwarding dropped. Tailscale counts only when
 `tailscale status --json` reports `Running`. The keeper re-applies every 30 s, honours
 `isolate_max_hours`, and lifts isolation flagged before the last boot.
+
+Freeze (`freeze`): only with `agents.freeze`; the responder checks the target is an agent itself
+(its exe, an agent marker, or an `agents.users` account), never trusting the request, then SIGSTOPs
+the tree twice through pidfds, skipping SSH, Tailscale and pahara, and records it in
+`frozen-agents.json` for `agents resume|kill`.
+
+Bans (`ban_table`): one set pair per scope (`banned`, `sshban`, `webban`) and an `sshports` set
+refreshed without dropping bans. SSH bans stop the SSH ports, web bans the web ports
+(`autoban.web_hours`), full bans everything but the web ports.
 
 Lockdown never touches SSH, Tailscale or pahara (`kept_unit`, `kept_program`); pattern matches are
 checked through a pidfd before killing. Evidence: `ps`, `ss`, `who`, `last`, and the suspect binary
@@ -253,6 +275,7 @@ reproducible, static and signed offline; see [RELEASING.md](../RELEASING.md).
 | Fuzz | `cargo +nightly fuzz run <target>` in `fuzz/` |
 | Dependencies | `scripts/crate-age`, `cargo deny check`, `cargo audit` |
 | Real machine | `sudo bash tests/vm/beta-checks.sh pahara.deb` |
+| Replay | `pahara replay --audit audit.log --journal journal.json [--profile P] [--config F]`: what each profile would email, offline |
 
 ## Known limits
 

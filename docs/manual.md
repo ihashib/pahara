@@ -545,9 +545,12 @@ One block per person.
 | `/etc/pahara/secrets.toml` | secrets (root only) |
 | `/var/lib/pahara/` | audit state, baseline, flags |
 | `/var/lib/pahara/evidence/` | evidence (root only) |
-| `/var/lib/pahara/watch/` | `events.log`, digest, mail queue |
+| `/var/lib/pahara/watch/` | `events.log`, `agents.log`, digest, mail queue |
+| `/var/lib/pahara/last-report.txt` | the last audit report (`pahara report`) |
+| `/var/lib/pahara/frozen-agents.json` | frozen agents (`pahara agents`) |
 | `/var/lib/pahara/harden/` | backups from `harden` |
 | `/etc/audit/rules.d/05-pahara-decoys.rules` | decoy watch rules |
+| `/etc/audit/rules.d/06-pahara-homes.rules` | credential and startup file watch rules |
 | `/usr/lib/systemd/system/pahara-*` | units and timer |
 
 ## Resource use
