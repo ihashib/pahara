@@ -74,6 +74,8 @@ enum DecoyFileAction {
     },
 }
 
+// parsed once per run: the size of the setup variant costs nothing
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
     /// Check the settings; exit 1 on any problem.
@@ -239,6 +241,9 @@ enum Command {
         /// Owner accounts (comma-separated); their current SSH keys are registered.
         #[arg(long)]
         owner: Option<String>,
+        /// server or workstation (default: suggested from the machine).
+        #[arg(long)]
+        profile: Option<String>,
         #[arg(long)]
         heartbeat: Option<String>,
         #[arg(long)]
@@ -620,6 +625,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             live,
             isolate_allow,
             owner,
+            profile,
             heartbeat,
             remote_syslog,
             no_commands,
@@ -646,6 +652,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     live,
                     isolate_allow,
                     owner,
+                    profile,
                     heartbeat,
                     remote_syslog,
                     no_commands,

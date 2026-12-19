@@ -762,7 +762,17 @@ impl Analyzer {
                 ),
             });
         }
-        if m.temp_more > 0 && self.cool("temp_more", 3600) {
+        // on a workstation, owners' and containers' temp programs (builds, test runners) are notes
+        let quiet: Vec<bool> = m
+            .temp_exes
+            .iter()
+            .map(|p| {
+                self.cfg.workstation()
+                    && (!p.container.is_empty() || self.cfg.is_owner_account(&p.user))
+            })
+            .collect();
+        let all_quiet = quiet.iter().all(|q| *q);
+        if m.temp_more > 0 && !all_quiet && self.cool("temp_more", 3600) {
             // "system" is always emailed, not crowded out by the flood itself
             out.push(Find::Alert {
                 cat: "system",
@@ -773,17 +783,25 @@ impl Analyzer {
                 ),
             });
         }
-        for p in &m.temp_exes {
+        for (p, quiet) in m.temp_exes.iter().zip(quiet) {
             if self.cool(&format!("tmp.{}", p.pid), 86_400) {
-                out.push(Find::Alert {
-                    cat: "process",
-                    text: format!(
-                        "PROGRAM RUNNING FROM A TEMP FOLDER{}: pid {} {} {}",
-                        self.exec.inside(Some(&p.container)),
-                        p.pid,
-                        p.exe,
-                        p.cmd
-                    ),
+                let text = format!(
+                    "PROGRAM RUNNING FROM A TEMP FOLDER{}: pid {} {} {}",
+                    self.exec.inside(Some(&p.container)),
+                    p.pid,
+                    p.exe,
+                    p.cmd
+                );
+                out.push(if quiet {
+                    Find::Note {
+                        cat: "process",
+                        text,
+                    }
+                } else {
+                    Find::Alert {
+                        cat: "process",
+                        text,
+                    }
                 });
             }
         }
@@ -1361,6 +1379,49 @@ mod tests {
             "{log}"
         );
         assert_eq!(alerts.len(), 3, "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_workstation_notes_its_owners_temp_programs() {
+        let dir = std::env::temp_dir().join(format!("pahara-temp-{}", std::process::id()));
+        let proc = |user: &str, container: &str| crate::ipc::Proc {
+            container: container.into(),
+            pid: 7,
+            user: user.into(),
+            pcpu: 0.0,
+            minutes: 1,
+            exe: "/tmp/build/test-runner".into(),
+            cmd: "test-runner".into(),
+        };
+        let minute = |p: crate::ipc::Proc| Minute {
+            temp_exes: vec![p],
+            ..Default::default()
+        };
+        let alerts = |cfg: Config, p: crate::ipc::Proc| {
+            let mut a = analyzer_in(&dir, cfg);
+            a.minute(&minute(p))
+                .iter()
+                .filter(|f| matches!(f, Find::Alert { .. }))
+                .count()
+        };
+        let owner = crate::config::Owner {
+            user: "hash".into(),
+            ..Default::default()
+        };
+        let ws = Config {
+            owners: vec![owner],
+            ..Config::for_profile(crate::config::Profile::Workstation)
+        };
+        let server = Config {
+            owners: ws.owners.clone(),
+            ..Default::default()
+        };
+        assert_eq!(alerts(ws.clone(), proc("hash", "")), 0);
+        assert_eq!(alerts(ws.clone(), proc("www-data", "3f2a9c1be0d8")), 0);
+        assert_eq!(alerts(ws.clone(), proc("www-data", "")), 1);
+        assert_eq!(alerts(ws, proc("root", "")), 1);
+        assert_eq!(alerts(server, proc("hash", "")), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

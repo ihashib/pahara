@@ -3,6 +3,10 @@
 pahara (পাহারা, Bangla for "keeping watch") is a security monitor for a single Linux machine:
 a VPS, a home server or a laptop. One binary, no central server, no dashboard.
 
+Two profiles: `server` for a quiet production machine, where anything unusual matters, and
+`workstation` for a machine people work on (a laptop, a dev box), where the owners' own work is
+quieter but break-in signs are not.
+
 - Live watch: logins, new accounts and SSH keys, sudo, firewall changes, new listening ports,
   kernel modules, USB storage, attack tools, and decoy files planted as traps.
 - Nightly audit: missing security updates, rootkit signs, a hardening score with fixes,

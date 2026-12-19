@@ -14,6 +14,8 @@ pub const SECRETS_PATH: &str = "/etc/pahara/secrets.toml";
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
+    /// What the machine is for: sets the defaults and how strict the watch is with owners' own work.
+    pub profile: Profile,
     pub mail: Mail,
     pub schedule: Schedule,
     pub alerts: Alerts,
@@ -38,6 +40,16 @@ pub struct Config {
     pub owners: Vec<Owner>,
 }
 
+/// `server`: a quiet production machine; anything unusual matters. `workstation`: people work on
+/// it (a laptop, a dev machine); owners' own work is quieter, break-in signs are not.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    #[default]
+    Server,
+    Workstation,
+}
+
 /// A person who works on this machine. Trusted by identity (key, Tailscale login), never by address:
 /// many people can share one IPv4 address.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -52,6 +64,25 @@ pub struct Owner {
 }
 
 impl Config {
+    /// Settings with the defaults for a profile. A workstation is where you sit: stopping its
+    /// containers or cutting its network hurts you more than an intruder, so it only emails.
+    pub fn for_profile(profile: Profile) -> Self {
+        let mut c = Config {
+            profile,
+            ..Default::default()
+        };
+        if profile == Profile::Workstation {
+            c.response.on_critical = OnCritical::Email;
+            c.response.live = Live::Email;
+            c.decoys.in_homes = true;
+        }
+        c
+    }
+
+    pub fn workstation(&self) -> bool {
+        self.profile == Profile::Workstation
+    }
+
     /// The owner whose key this is.
     pub fn owner_of_key(&self, fingerprint: &str) -> Option<&Owner> {
         if fingerprint.is_empty() {
@@ -917,6 +948,20 @@ pub fn valid_user(n: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_workstation_only_emails_and_old_settings_are_a_server() {
+        let w = Config::for_profile(Profile::Workstation);
+        assert_eq!(w.response.on_critical, OnCritical::Email);
+        assert_eq!(w.response.live, Live::Email);
+        assert!(w.decoys.in_homes);
+        let t = w.to_toml();
+        assert!(t.starts_with("profile = \"workstation\""), "{t}");
+        assert_eq!(Config::parse(&t).unwrap(), w);
+        // settings written before profiles existed
+        assert_eq!(Config::parse("").unwrap().profile, Profile::Server);
+        assert_eq!(Config::for_profile(Profile::Server), Config::default());
+    }
 
     fn ok() -> Config {
         let mut c = Config::default();

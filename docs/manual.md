@@ -57,14 +57,17 @@ The install script refuses downgrades unless `ALLOW_DOWNGRADE=1`.
 
 `sudo pahara setup` asks for:
 
-1. Mail: SMTP URL (`smtps://host:465` or `smtp://host:587`), login, password, recipients.
-2. Audit schedule: daily/weekly/monthly, hour, time zone.
-3. Owners: the accounts of the people who work on the machine, and which of each account's SSH
+1. Profile: server or workstation (suggested from the machine: a battery or a graphical login
+   suggests workstation). See [Profiles](#profiles).
+2. Mail: SMTP URL (`smtps://host:465` or `smtp://host:587`), login, password, recipients.
+3. Audit schedule: daily/weekly/monthly, hour, time zone.
+4. Owners: the accounts of the people who work on the machine, and which of each account's SSH
    keys are theirs.
-4. Response to a break-in sign: isolate (default), lockdown or email, and which addresses may
-   still SSH in during isolation.
-5. Response to a critical audit finding: lockdown (default, shows what it stops) or email only.
-6. Optional: silence alarm URL, syslog server.
+5. Response to a break-in sign: isolate (server default), lockdown or email (workstation
+   default), and which addresses may still SSH in during isolation.
+6. Response to a critical audit finding: lockdown (server default, shows what it stops) or email
+   only (workstation default).
+7. Optional: silence alarm URL, syslog server.
 
 Every question has a flag (`pahara setup --help`); `--yes` takes the defaults.
 
@@ -173,6 +176,21 @@ Secrets go in `secrets.toml`: `ntfy_token`, `webhook_secret`. With a secret, req
 `detail = "summary"` sends only the machine, level, and alert kinds and counts; `"full"` sends what
 the email says. Three failures in a row are reported by email and pause the silence alarm.
 `sudo pahara test-notify` tests both.
+
+## Profiles
+
+| | server | workstation |
+|---|---|---|
+| For | a quiet production machine | a machine people work on |
+| Critical audit finding | lockdown | email |
+| Break-in sign | isolate | email |
+| Decoys in home folders | off | on |
+| Owners' and containers' programs in temp folders | alert | note |
+| Silence alarm | advised | optional (a laptop going offline is normal) |
+
+Break-in signs are judged the same on both. Every default can be changed. Settings written
+before profiles existed are `server`. To change: `profile = "workstation"` in the settings, then
+restart the services.
 
 ## Owners
 
@@ -312,6 +330,9 @@ Secrets in `/etc/pahara/secrets.toml` (root, mode 600): `smtp_password`, `ntfy_t
 
 After editing: `sudo systemctl restart pahara-analyzer pahara-collector pahara-responder`.
 Re-run `sudo pahara setup` after changing the schedule, decoys or remote logging.
+
+### profile
+`"server"` (default) or `"workstation"`, at the top of the file. See [Profiles](#profiles).
 
 ### [mail]
 | Key | Default | |

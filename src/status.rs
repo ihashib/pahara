@@ -89,6 +89,17 @@ pub fn report(cfg: Option<&Config>, state: &Path) -> String {
     );
 
     o.push_str("\nProtection\n");
+    if let Some(c) = cfg {
+        line(
+            &mut o,
+            "profile",
+            if c.workstation() {
+                "workstation"
+            } else {
+                "server"
+            },
+        );
+    }
     let isolated = read(state, "ISOLATED");
     let locked = read(state, "LOCKDOWN");
     match (&isolated, &locked) {

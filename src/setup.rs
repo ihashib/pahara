@@ -35,6 +35,8 @@ pub struct Answers {
     pub isolate_allow: Option<String>,
     /// Owner accounts, comma-separated.
     pub owner: Option<String>,
+    /// server or workstation.
+    pub profile: Option<String>,
     pub heartbeat: Option<String>,
     pub remote_syslog: Option<String>,
     pub no_commands: bool,
@@ -132,7 +134,7 @@ pub fn setup(a: &Answers) -> Result<()> {
             "\n== RECOVERY CODE (shown once): {code}\n   Removing or switching off pahara needs a code sent to your alert email. If that email ever stops\n   working, this code works instead. Write it down somewhere off this machine; anyone with it and root here\n   can switch pahara off."
         );
     }
-    if cfg_heartbeat_empty(&plan.cfg) {
+    if cfg_heartbeat_empty(&plan.cfg) && !plan.cfg.workstation() {
         println!(
             "\n!! No silence alarm (heartbeat.url). Someone with root can always stop pahara; an alarm off this machine\n   (healthchecks.io, Uptime Kuma...) is what notices. Strongly advised: sudo pahara setup --force --heartbeat URL"
         );
@@ -150,7 +152,14 @@ pub fn setup(a: &Answers) -> Result<()> {
 /// Plain-language list of everything setup will change, shown before asking to continue.
 fn review(plan: &Plan, no_commands: bool) -> String {
     let c = &plan.cfg;
-    let mut v: Vec<String> = vec![];
+    let mut v: Vec<String> = vec![format!(
+        "profile: {}",
+        if c.workstation() {
+            "workstation (owners' own work is quieter; break-in signs are not)"
+        } else {
+            "server (anything unusual matters)"
+        }
+    )];
     if plan.write {
         v.push(format!("write the settings to {CONFIG_PATH} and the mail password to {SECRETS_PATH} (root only)"));
     } else {
@@ -317,6 +326,12 @@ fn settings(a: &Answers) -> Result<Plan> {
         }
         None => (Config::default(), Secrets::default()),
     };
+    let profile = profile(a);
+    if shell.is_none() {
+        cfg = Config::for_profile(profile);
+    } else {
+        cfg.profile = profile;
+    }
     if shell.is_none() {
         println!("== Email for alerts and reports");
         if a.smtp_url.is_none() && !a.yes {
@@ -415,7 +430,14 @@ fn settings(a: &Answers) -> Result<Plan> {
         cfg.response.live = match a
             .live
             .clone()
-            .unwrap_or_else(|| ask("choose", "1", a.yes))
+            .unwrap_or_else(|| {
+                let d = match cfg.response.live {
+                    Live::Isolate => "1",
+                    Live::Lockdown => "2",
+                    Live::Email => "3",
+                };
+                ask("choose", d, a.yes)
+            })
             .trim()
         {
             "2" | "lockdown" => Live::Lockdown,
@@ -434,7 +456,11 @@ fn settings(a: &Answers) -> Result<Plan> {
             println!("  2) email      only report it");
             println!("  Change later: response.on_critical and [lockdown] in the settings.");
         }
-        cfg.response.on_critical = match ask("choose", "1", a.yes).trim() {
+        let d = match cfg.response.on_critical {
+            crate::config::OnCritical::Lockdown => "1",
+            crate::config::OnCritical::Email => "2",
+        };
+        cfg.response.on_critical = match ask("choose", d, a.yes).trim() {
             "2" | "email" => crate::config::OnCritical::Email,
             _ => crate::config::OnCritical::Lockdown,
         };
@@ -468,6 +494,43 @@ fn settings(a: &Answers) -> Result<Plan> {
 /// Isolation needs a way back in: connected Tailscale or SSH from listed addresses. Ask until there
 /// is one, or let the user pick lockdown or email instead. `--yes` and `--isolate-allow` don't ask;
 /// preflight catches a missing way in.
+/// Signs of a machine someone sits at: a battery or a graphical login.
+fn looks_like_workstation() -> bool {
+    let battery = std::fs::read_dir("/sys/class/power_supply")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("BAT"));
+    battery
+        || run(
+            "systemctl",
+            &["is-active", "--quiet", "display-manager.service"],
+            secs(10),
+        )
+        .ok
+}
+
+fn profile(a: &Answers) -> crate::config::Profile {
+    use crate::config::Profile;
+    let suggest = if looks_like_workstation() { "2" } else { "1" };
+    if a.profile.is_none() && !a.yes {
+        println!("== What is this machine");
+        println!("  1) server        a quiet production machine: anything unusual matters");
+        println!(
+            "  2) workstation   people work on it (a laptop, a dev machine): their own work is quieter,"
+        );
+        println!("                   break-in signs are not; responses only email by default");
+    }
+    let pick = a
+        .profile
+        .clone()
+        .unwrap_or_else(|| ask("choose", suggest, a.yes));
+    match pick.trim() {
+        "2" | "workstation" => Profile::Workstation,
+        _ => Profile::Server,
+    }
+}
+
 /// The people who work on this machine, with their current SSH keys.
 fn owners(a: &Answers, cfg: &mut Config) -> Result<()> {
     let me = std::env::var("SUDO_USER")
