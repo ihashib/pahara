@@ -284,7 +284,7 @@ pub fn replay(cfg: Config, audit: &str, journal: &str) -> Result<String> {
         noted.values().sum::<usize>()
     );
     let mut by: Vec<_> = emailed.into_iter().collect();
-    by.sort_by(|x, y| y.1.0.cmp(&x.1.0));
+    by.sort_by_key(|x| std::cmp::Reverse(x.1.0));
     if !by.is_empty() {
         o += "\nEmailed, by kind (count, example)\n";
         for (title, (n, ex)) in by {
