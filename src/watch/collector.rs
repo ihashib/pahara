@@ -122,6 +122,7 @@ pub fn run_collector(o: Opts) -> Result<()> {
                 || l.starts_with("type=EXECVE")
                 || l.starts_with("type=CWD")
                 || l.starts_with("type=EOE")
+                || l.starts_with("type=PROCTITLE")
                 || l.starts_with("type=USER_LOGIN"))
             .then(|| Msg::Audit {
                 line: tagger.borrow_mut().tag(l),

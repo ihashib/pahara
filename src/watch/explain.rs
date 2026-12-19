@@ -263,6 +263,14 @@ fn explain_host(cat: &str, text: &str) -> Plain {
             "It was already there when pahara started, so it is only reported. Most machines have just one (root).",
             "If you don't know why it exists: sudo userdel -f NAME (after checking nothing uses it).",
         ),
+        "account" if t.contains("new user") && (t.contains("UID=0,") || t.contains("uid=0,")) => p(
+            "account-root-new",
+            0,
+            "New root account",
+            format!("An account with root's powers (uid 0) was created: {}.", short(t, 120)),
+            "A classic way to keep root access after a break-in. Almost never done on purpose.",
+            "Not you: treat the machine as broken into. sudo pahara audit --dry-run, and see the manual.",
+        ),
         "account" if t.contains("new user") || t.contains("new group") => p(
             "account-new",
             3,

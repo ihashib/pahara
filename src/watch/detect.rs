@@ -806,7 +806,8 @@ impl ExecWatch {
                 };
                 self.ev.insert(k, v);
             }
-        } else if line.starts_with("type=EOE") {
+        } else if line.starts_with("type=EOE") || line.starts_with("type=PROCTITLE") {
+            // PROCTITLE is a syscall event's last record; not every auditd writes EOE
             out.extend(self.finish());
             self.cur = None;
         }
