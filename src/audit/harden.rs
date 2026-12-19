@@ -329,9 +329,22 @@ pub(super) fn check(ctx: &Ctx, r: &mut Report) {
             "add \"no-new-privileges\": true to /etc/docker/daemon.json, restart docker",
         );
     }
-    if is_laptop() {
+    if is_laptop() || ctx.cfg.workstation() {
         laptop(&mut c);
     }
+    if ctx.cfg.workstation() {
+        workstation(&mut c);
+    }
+    let bad_path = path_dirs_others_can_change();
+    c.chk(
+        2,
+        bad_path.is_empty(),
+        &format!(
+            "a folder in the system PATH can be changed by other accounts: {}",
+            bad_path.join(", ")
+        ),
+        "sudo chown root:root DIR && sudo chmod 755 DIR",
+    );
     below_os(ctx, r, &mut c);
 
     let score = (c.got * 100).checked_div(c.total).unwrap_or(100);
@@ -388,6 +401,117 @@ fn world_writable(roots: &[&str]) -> Vec<String> {
         }
     }
     out
+}
+
+/// System PATH folders that someone other than root can write to: a program planted there runs
+/// in place of the real one.
+fn path_dirs_others_can_change() -> Vec<String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    [
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ]
+    .iter()
+    .filter(|d| {
+        std::fs::metadata(d).is_ok_and(|m| {
+            let mode = m.permissions().mode();
+            m.uid() != 0 || mode & 0o002 != 0 || (mode & 0o020 != 0 && m.gid() != 0)
+        })
+    })
+    .map(|d| d.to_string())
+    .collect()
+}
+
+/// Private SSH keys in home folders that open without a passphrase: copied off the machine, they
+/// work as they are.
+fn keys_without_passphrase() -> Vec<String> {
+    let mut out = vec![];
+    for (_, _, home) in sys::all_accounts() {
+        for e in std::fs::read_dir(std::path::Path::new(&home).join(".ssh"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if !n.starts_with("id_") || n.ends_with(".pub") || n.ends_with("-cert.pub") {
+                continue;
+            }
+            let p = e.path().display().to_string();
+            // a key with a passphrase can't be read with an empty one
+            if run("ssh-keygen", &["-y", "-P", "", "-f", &p], secs(10)).ok {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// The last `timestamp_timeout` in sudoers text (minutes; None: sudo's default of 15).
+fn sudo_timeout(sudoers: &str) -> Option<f64> {
+    sudoers
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.split("timestamp_timeout").nth(1))
+        .filter_map(|v| {
+            v.trim_start_matches([' ', '='])
+                .split([',', ' '])
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
+        .next_back()
+}
+
+/// A machine people work on: things that let a program running as you, an AI agent included, go
+/// further than you meant.
+fn workstation(c: &mut Card) {
+    let keys = keys_without_passphrase();
+    c.chk(
+        2,
+        keys.is_empty(),
+        &format!("SSH keys with no passphrase: {}", keys.join(", ")),
+        "add one: ssh-keygen -p -f KEY (ssh-agent then asks once per login)",
+    );
+    let sudoers: String = std::iter::once("/etc/sudoers".to_string())
+        .chain(
+            std::fs::read_dir("/etc/sudoers.d")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path().display().to_string()),
+        )
+        .filter_map(|p| sys::read(&p))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let timeout = sudo_timeout(&sudoers);
+    c.chk(
+        1,
+        timeout.is_some_and(|t| (0.0..=1.0).contains(&t)),
+        "sudo remembers your password for minutes (anything running as you can use it)",
+        "echo 'Defaults timestamp_timeout=0' | sudo tee /etc/sudoers.d/90-timeout (check with sudo visudo -c)",
+    );
+    let sshd_open = (active("ssh") || active("sshd"))
+        && run("ss", &["-tlnH"], secs(10)).stdout.lines().any(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            w.get(3).is_some_and(|a| {
+                let port = a.rsplit(':').next().unwrap_or("");
+                crate::respond::ssh_ports()
+                    .iter()
+                    .any(|p| p.to_string() == port)
+                    && !a.starts_with("127.")
+                    && !a.starts_with("[::1]")
+            })
+        });
+    c.chk(
+        1,
+        !sshd_open,
+        "SSH server open to the network on a workstation",
+        "if you don't log in to this machine remotely: sudo systemctl disable --now ssh",
+    );
 }
 
 fn laptop(c: &mut Card) {
@@ -756,4 +880,21 @@ fn hidden_modules() -> Vec<String> {
     std::thread::sleep(std::time::Duration::from_millis(200));
     let second = once();
     first.into_iter().filter(|m| second.contains(m)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sudo_password_cache() {
+        assert_eq!(sudo_timeout("Defaults env_reset\n"), None);
+        assert_eq!(sudo_timeout("Defaults timestamp_timeout=0\n"), Some(0.0));
+        assert_eq!(
+            sudo_timeout(
+                "Defaults timestamp_timeout = 30, !tty_tickets\n# Defaults timestamp_timeout=0\n"
+            ),
+            Some(30.0)
+        );
+    }
 }

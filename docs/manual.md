@@ -186,6 +186,7 @@ the email says. Three failures in a row are reported by email and pause the sile
 | Critical audit finding | lockdown | email |
 | Break-in sign | isolate | email |
 | Decoys in home folders | off | on |
+| Hardening checks for a machine you sit at | laptops only | yes |
 | Owners' and containers' programs in temp folders | alert | note |
 | Silence alarm | advised | optional (a laptop going offline is normal) |
 
@@ -301,7 +302,10 @@ Checks:
   settings, password logins.
 - Vulnerabilities with fixes: OS updates, Ubuntu Pro, pending kernel reboot, CPU flaws, programs on
   old libraries, container images and app libraries (trivy).
-- Hardening score (0–100) with a fix for each failed check.
+- Hardening score (0–100) with a fix for each failed check. On a workstation (or laptop) it also
+  checks disk encryption, Secure Boot, automatic login, SSH keys with no passphrase, how long sudo
+  remembers your password (anything running as you, an agent included, can use it) and an SSH
+  server open to the network.
 - Kernel exploit surface, taint, eBPF programs, microcode, ECC errors, firmware, IOMMU, Thunderbolt.
 - Exposure: public ports, Tailscale ports/devices, containers with host access, Docker API on TCP.
 - Certificates (`[certs]`), backups (`[backups]`), outside port scan (`scan.outside_targets`).
