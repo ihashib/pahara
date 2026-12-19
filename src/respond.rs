@@ -1263,19 +1263,7 @@ fn freeze(cfg: &Config, state: &Path, agent_pid: u32, pid: Option<u32>) -> Resul
         bail!("freezing agents is off (agents.freeze)");
     }
     let spec = cfg.agents.spec();
-    let exe_args = |p: u32| {
-        let exe = std::fs::read_link(format!("/proc/{p}/exe"))
-            .map(|e| e.display().to_string())
-            .unwrap_or_default();
-        let args: Vec<String> = std::fs::read(format!("/proc/{p}/cmdline"))
-            .unwrap_or_default()
-            .split(|b| *b == 0)
-            .filter(|a| !a.is_empty())
-            .take(8)
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-            .collect();
-        (exe, args)
-    };
+    let exe_args = crate::watch::agents::exe_args;
     // check for ourselves what the request says: the analyzer is not trusted with signals
     let (root, tool) = if agent_pid > 1 {
         let (e, a) = exe_args(agent_pid);
@@ -1285,7 +1273,7 @@ fn freeze(cfg: &Config, state: &Path, agent_pid: u32, pid: Option<u32>) -> Resul
         }
     } else {
         let p = pid.filter(|p| *p > 1).context("no process to stop")?;
-        let env = std::fs::read(format!("/proc/{p}/environ")).unwrap_or_default();
+        let env = sys::read_proc_memory(p, "environ").unwrap_or_default();
         let uid_of = |p: u32| {
             sys::read(&format!("/proc/{p}/status")).and_then(|s| {
                 s.lines()

@@ -711,6 +711,13 @@ pub struct ExecWatch {
     pub untrusted_ses: std::collections::BTreeSet<String>,
     /// Accounts that only run agents -> their home (the workspace).
     pub agent_users: BTreeMap<String, String>,
+    /// audit key -> watched credential or startup file in a home folder, re-read from
+    /// `home_map` when an unknown key shows up (at most once a minute)
+    pub home_files: BTreeMap<String, String>,
+    pub home_map: Option<std::path::PathBuf>,
+    pub home_map_read: Option<std::time::Instant>,
+    /// Programs allowed to read credential files (full paths), besides each file's own tools.
+    pub credential_readers: Vec<String>,
 }
 
 impl ExecWatch {
@@ -928,6 +935,103 @@ impl ExecWatch {
                 parent,
                 exe: exe.clone(),
                 text: format!("DECOY FILE OPENED: {path} by {exe}, user {who}, tty {tty}"),
+            }];
+        }
+        let cred = key.starts_with(crate::homes::CRED);
+        if cred || key.starts_with(crate::homes::START) {
+            if !self.home_files.contains_key(key)
+                && let Some(m) = &self.home_map
+                && self
+                    .home_map_read
+                    .is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(60))
+            {
+                self.home_files = crate::homes::read_map(m)
+                    .into_iter()
+                    .map(|(k, _, p)| (k, p))
+                    .collect();
+                self.home_map_read = Some(std::time::Instant::now());
+            }
+            let path = self
+                .home_files
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| "a watched file in a home folder".into());
+            let tty = ev.get("tty").map(String::as_str).unwrap_or("(none)");
+            let at_terminal = !tty.is_empty() && tty != "(none)";
+            if cred {
+                if crate::homes::expected_reader(&path, &exe)
+                    || self.credential_readers.contains(&exe)
+                {
+                    return vec![];
+                }
+                if let Some(tool) = agent {
+                    return vec![Find::Agent {
+                        tool,
+                        agent_pid,
+                        pid,
+                        text: format!("{who} in {cwd}: {exe} read {path}"),
+                        verdict: Some(super::agents::Verdict::Freeze(format!(
+                            "read credentials ({path})"
+                        ))),
+                        guesses: false,
+                    }];
+                }
+                return vec![alert(
+                    "attack",
+                    format!(
+                        "CREDENTIAL FILE READ by a program that has no reason to: {path} by {exe}, user {who}, tty {tty}"
+                    ),
+                )];
+            }
+            if let Some(tool) = agent {
+                return vec![Find::Agent {
+                    tool,
+                    agent_pid,
+                    pid,
+                    text: format!("{who} in {cwd}: {exe} wrote {path}"),
+                    verdict: Some(super::agents::Verdict::Freeze(format!(
+                        "wrote to a startup file ({path})"
+                    ))),
+                    guesses: false,
+                }];
+            }
+            let b = exe.rsplit('/').next().unwrap_or("");
+            if [
+                "dpkg", "apt", "apt-get", "rpm", "dnf", "pacman", "useradd", "usermod",
+            ]
+            .contains(&b)
+            {
+                return vec![note(
+                    "change",
+                    format!("startup file written by {b}: {path}"),
+                )];
+            }
+            let owner_here = self.workstation
+                && at_terminal
+                && self.owners.contains(&self.name(ev.get("auid")))
+                && !ev
+                    .get("ses")
+                    .is_some_and(|s| self.untrusted_ses.contains(s));
+            if owner_here {
+                return vec![note(
+                    "change",
+                    format!("(owner at their terminal) startup file changed: {path} by {exe}"),
+                )];
+            }
+            return vec![if at_terminal {
+                alert(
+                    "change",
+                    format!(
+                        "startup file changed in a terminal: {path} by {exe}, user {who}, tty {tty}"
+                    ),
+                )
+            } else {
+                alert(
+                    "attack",
+                    format!(
+                        "STARTUP FILE CHANGED by a program with no terminal (a script, job or service): {path} by {exe}, user {who}"
+                    ),
+                )
             }];
         }
         if key == "kmod" {
@@ -1228,6 +1332,87 @@ mod tests {
             "argc=2 a0=\"rm\" a1=\"/home/agent/.cache/x\"",
         );
         assert_eq!(verdict(&f), None, "{f:?}");
+    }
+
+    #[test]
+    fn who_reads_credentials_and_writes_startup_files() {
+        use super::super::agents::Verdict;
+        let ck = format!("{}0123456789abcdef", crate::homes::CRED);
+        let sk = format!("{}fedcba9876543210", crate::homes::START);
+        let mut w = ExecWatch {
+            homes: vec!["/home/hash".into()],
+            owners: vec!["hash".into()],
+            workstation: true,
+            ..Default::default()
+        };
+        w.users.insert(1000, "hash".into());
+        w.home_files
+            .insert(ck.clone(), "/home/hash/.ssh/id_ed25519".into());
+        w.home_files.insert(sk.clone(), "/home/hash/.bashrc".into());
+        let rec = |key: &str, exe: &str, tty: &str| {
+            format!(
+                "pid=5 auid=1000 uid=1000 euid=1000 ses=3 tty={tty} key=\"{key}\" exe=\"{exe}\""
+            )
+        };
+        // ssh reading its key: nothing; cat or python: an alert, even at a terminal
+        assert!(exec(&mut w, 1, &rec(&ck, "/usr/bin/ssh", "pts0"), "").is_empty());
+        assert!(alerted(&exec(
+            &mut w,
+            2,
+            &rec(&ck, "/usr/bin/cat", "pts0"),
+            ""
+        )));
+        assert!(alerted(&exec(
+            &mut w,
+            3,
+            &rec(&ck, "/usr/bin/python3.12", "(none)"),
+            ""
+        )));
+        // an allowed backup program
+        w.credential_readers.push("/usr/bin/restic".into());
+        assert!(exec(&mut w, 4, &rec(&ck, "/usr/bin/restic", "(none)"), "").is_empty());
+        // an agent reading it, or writing .bashrc: frozen
+        let agent = |key: &str, exe: &str| {
+            format!(
+                "{} pahara_agent=claude pahara_agent_pid=60",
+                rec(key, exe, "(none)")
+            )
+        };
+        for (n, key) in [(5, &ck), (6, &sk)] {
+            let f = exec(&mut w, n, &agent(key, "/usr/bin/node"), "");
+            assert!(
+                matches!(
+                    &f[..],
+                    [Find::Agent {
+                        verdict: Some(Verdict::Freeze(_)),
+                        ..
+                    }]
+                ),
+                "{f:?}"
+            );
+        }
+        // .bashrc: the owner at a terminal on a workstation is a note; a script with no terminal alerts
+        assert!(matches!(
+            &exec(&mut w, 7, &rec(&sk, "/usr/bin/vim", "pts0"), "")[..],
+            [Find::Note { .. }]
+        ));
+        let f = exec(&mut w, 8, &rec(&sk, "/usr/bin/bash", "(none)"), "");
+        assert!(
+            matches!(&f[..], [Find::Alert { cat: "attack", .. }]),
+            "{f:?}"
+        );
+        // a key not in the map yet still counts
+        let f = exec(
+            &mut w,
+            9,
+            &rec(
+                &format!("{}1111222233334444", crate::homes::CRED),
+                "/usr/bin/cat",
+                "pts0",
+            ),
+            "",
+        );
+        assert!(alerted(&f), "{f:?}");
     }
 
     #[test]

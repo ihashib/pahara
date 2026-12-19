@@ -176,6 +176,8 @@ enum Command {
         state: PathBuf,
         #[arg(long, default_value = "/var/lib/pahara/decoys")]
         decoys: PathBuf,
+        #[arg(long, default_value = pahara::homes::MAP)]
+        homes: PathBuf,
         /// Write emails to files here instead of sending (testing).
         #[arg(long, hide = true)]
         outbox: Option<PathBuf>,
@@ -562,6 +564,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             socket,
             state,
             decoys,
+            homes,
             outbox,
             responder,
         } => {
@@ -577,6 +580,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     socket,
                     state,
                     decoys,
+                    homes,
                     outbox,
                     responder,
                     config_warning,

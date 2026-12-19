@@ -65,6 +65,9 @@ pub struct Agents {
     pub markers: Vec<String>,
     /// Accounts that only run agents: everything they run is an agent's, their home its workspace.
     pub users: Vec<String>,
+    /// Programs (full paths) allowed to read credential files in home folders besides each file's
+    /// own tools, e.g. a backup program. Anything else reading them alerts (an agent is frozen).
+    pub credential_readers: Vec<String>,
 }
 
 impl Default for Agents {
@@ -75,6 +78,7 @@ impl Default for Agents {
             programs: vec![],
             markers: vec![],
             users: vec![],
+            credential_readers: vec![],
         }
     }
 }

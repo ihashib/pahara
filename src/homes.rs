@@ -1,0 +1,292 @@
+//! Audit watches on the files in home folders that matter most: credentials (who reads them) and
+//! startup files (who writes them). Refreshed by setup and by every audit, as files come and go.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+
+use crate::sys::{self, run, secs};
+
+pub const RULES: &str = "/etc/audit/rules.d/06-pahara-homes.rules";
+/// key, uid, path per line; in the analyzer's own folder, so it can read each new copy.
+pub const MAP: &str = "/var/lib/pahara/watch/homes.map";
+
+/// Key prefixes: credential read, startup file write.
+pub const CRED: &str = "pahara-hc-";
+pub const START: &str = "pahara-hs-";
+
+const CRED_FILES: &[&str] = &[
+    ".aws/credentials",
+    ".config/gh/hosts.yml",
+    ".docker/config.json",
+    ".kube/config",
+    ".git-credentials",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".config/rclone/rclone.conf",
+    ".gnupg/private-keys-v1.d",
+];
+const BROWSER_DIRS: &[&str] = &[
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware/Brave-Browser",
+    ".config/microsoft-edge",
+    ".mozilla/firefox",
+];
+const BROWSER_FILES: &[&str] = &[
+    "Cookies",
+    "Login Data",
+    "cookies.sqlite",
+    "logins.json",
+    "key4.db",
+];
+const START_FILES: &[&str] = &[
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".profile",
+    ".zshrc",
+    ".zprofile",
+    ".zshenv",
+    ".config/fish/config.fish",
+    ".ssh/config",
+    ".ssh/authorized_keys",
+    ".ssh/rc",
+    ".config/autostart",
+    ".config/systemd/user",
+];
+const MAX: usize = 300;
+
+/// Stable key for a path, so a refresh doesn't change what the analyzer knows.
+fn key(prefix: &str, path: &Path) -> String {
+    format!(
+        "{prefix}{}",
+        &sys::sha256_hex(path.as_os_str().as_encoded_bytes())[..16]
+    )
+}
+
+/// (key, uid, path) of every file to watch, credentials first.
+pub fn targets() -> Vec<(String, u32, PathBuf)> {
+    let mut cred = vec![];
+    let mut start = vec![];
+    for (_, uid, home) in sys::all_accounts() {
+        let home = PathBuf::from(&home);
+        if home == Path::new("/") || !home.is_dir() || home.starts_with("/nonexistent") {
+            continue;
+        }
+        let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_symlink());
+        // private SSH keys: id_* without .pub
+        for e in std::fs::read_dir(home.join(".ssh"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("id_") && !n.ends_with(".pub") && exists(&e.path()) {
+                cred.push((uid, e.path()));
+            }
+        }
+        for f in CRED_FILES {
+            let p = home.join(f);
+            if exists(&p) {
+                cred.push((uid, p));
+            }
+        }
+        // browser profiles: one level of profile folders
+        for d in BROWSER_DIRS {
+            for prof in std::fs::read_dir(home.join(d))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                for f in BROWSER_FILES {
+                    let p = prof.path().join(f);
+                    if exists(&p) {
+                        cred.push((uid, p));
+                    }
+                }
+            }
+        }
+        for f in START_FILES {
+            let p = home.join(f);
+            if exists(&p) {
+                start.push((uid, p));
+            }
+        }
+    }
+    cred.into_iter()
+        .map(|(u, p)| (key(CRED, &p), u, p))
+        .chain(start.into_iter().map(|(u, p)| (key(START, &p), u, p)))
+        .take(MAX)
+        .collect()
+}
+
+pub fn read_map(path: &Path) -> Vec<(String, u32, String)> {
+    sys::read_capped(path, 1 << 20)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.splitn(3, ' ');
+            Some((
+                w.next()?.to_string(),
+                w.next()?.parse().ok()?,
+                w.next()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+fn rule(key: &str, path: &Path) -> Vec<String> {
+    let perm = if key.starts_with(CRED) { "r" } else { "wa" };
+    vec![
+        "-w".into(),
+        path.display().to_string(),
+        "-p".into(),
+        perm.into(),
+        "-k".into(),
+        key.into(),
+    ]
+}
+
+/// Write the rules and the map, and load the change into the running audit system. Returns how
+/// many files are watched.
+pub fn refresh() -> Result<usize> {
+    let now = targets();
+    let old = read_map(Path::new(MAP));
+    // unload watches that are gone; load new ones (one bad path can't stop the rest)
+    for (k, _, p) in &old {
+        if !now.iter().any(|(nk, _, _)| nk == k) {
+            let mut a = rule(k, Path::new(p));
+            a[0] = "-W".into();
+            let args: Vec<&str> = a.iter().map(String::as_str).collect();
+            let _ = run("auditctl", &args, secs(10));
+        }
+    }
+    for (k, _, p) in &now {
+        if !old.iter().any(|(ok, _, _)| ok == k) {
+            let a = rule(k, p);
+            let args: Vec<&str> = a.iter().map(String::as_str).collect();
+            let _ = run("auditctl", &args, secs(10));
+        }
+    }
+    let rules: String = now
+        .iter()
+        .map(|(k, _, p)| format!("{}\n", rule(k, p).join(" ")))
+        .collect();
+    crate::fsutil::write_atomic(
+        Path::new(RULES),
+        format!("# pahara: credential reads and startup file writes in home folders (pahara refreshes this)\n{rules}").as_bytes(),
+        0o640,
+    )?;
+    let map: String = now
+        .iter()
+        .map(|(k, u, p)| format!("{k} {u} {}\n", p.display()))
+        .collect();
+    crate::fsutil::write_atomic_group(
+        Path::new(MAP),
+        map.as_bytes(),
+        0o640,
+        crate::fsutil::gid_of("pahara"),
+    )?;
+    Ok(now.len())
+}
+
+/// Programs whose job is to read this credential file.
+pub fn expected_reader(path: &str, exe: &str) -> bool {
+    let b = exe.rsplit('/').next().unwrap_or(exe);
+    let any = |names: &[&str]| {
+        names
+            .iter()
+            .any(|n| b == *n || b.starts_with(&format!("{n}-")))
+    };
+    if path.contains("/.ssh/id_") {
+        return any(&[
+            "ssh",
+            "ssh-add",
+            "ssh-agent",
+            "ssh-keygen",
+            "scp",
+            "sftp",
+            "gnome-keyring-daemon",
+        ]);
+    }
+    if BROWSER_FILES
+        .iter()
+        .any(|f| path.ends_with(&format!("/{f}")))
+    {
+        return any(&[
+            "chrome",
+            "chromium",
+            "brave",
+            "msedge",
+            "firefox",
+            "firefox-bin",
+            "opera",
+            "vivaldi",
+        ]);
+    }
+    let table: &[(&str, &[&str])] = &[
+        (".aws/credentials", &["aws", "terraform", "tofu", "pulumi"]),
+        (".config/gh/hosts.yml", &["gh"]),
+        (
+            ".docker/config.json",
+            &["docker", "docker-compose", "docker-credential"],
+        ),
+        (
+            ".kube/config",
+            &["kubectl", "helm", "k9s", "minikube", "kind", "k3s"],
+        ),
+        (".git-credentials", &["git", "git-credential"]),
+        (
+            ".netrc",
+            &["git", "git-remote-https", "curl", "wget", "ftp", "lftp"],
+        ),
+        (".npmrc", &["npm", "node", "pnpm", "yarn", "bun", "npx"]),
+        (".pypirc", &["twine", "python3", "python"]),
+        (".config/rclone/rclone.conf", &["rclone"]),
+        (
+            ".gnupg/private-keys-v1.d",
+            &["gpg", "gpg-agent", "gpgsm", "scdaemon"],
+        ),
+    ];
+    table
+        .iter()
+        .find(|(f, _)| path.ends_with(f) || path.contains(&format!("/{f}/")))
+        .is_some_and(|(_, names)| any(names))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readers_and_keys() {
+        assert!(expected_reader("/home/a/.ssh/id_ed25519", "/usr/bin/ssh"));
+        assert!(!expected_reader(
+            "/home/a/.ssh/id_ed25519",
+            "/usr/bin/python3"
+        ));
+        assert!(!expected_reader("/home/a/.ssh/id_ed25519", "/usr/bin/cat"));
+        assert!(expected_reader(
+            "/home/a/.docker/config.json",
+            "/usr/bin/docker-credential-pass"
+        ));
+        assert!(expected_reader(
+            "/home/a/.config/google-chrome/Default/Cookies",
+            "/opt/google/chrome/chrome"
+        ));
+        assert!(!expected_reader(
+            "/home/a/.mozilla/firefox/x.default/logins.json",
+            "/usr/bin/sqlite3"
+        ));
+        let k = key(CRED, Path::new("/home/a/.ssh/id_rsa"));
+        assert!(k.starts_with(CRED) && k.len() <= 31, "{k}");
+        assert_eq!(k, key(CRED, Path::new("/home/a/.ssh/id_rsa")));
+        let r = rule(
+            &key(START, Path::new("/home/a/.bashrc")),
+            Path::new("/home/a/.bashrc"),
+        );
+        assert_eq!(r[3], "wa");
+    }
+}

@@ -24,8 +24,11 @@ weaknesses: missing updates, weak settings, exposed ports, old kernels.
 - Hardware and firmware attacks (side channels, Rowhammer, firmware implants) are not visible;
   only the related weaknesses are reported.
 - It does not clean up a compromised machine. Rebuild it and rotate every credential it held.
-- Agent rules read the commands an agent runs. File reads made inside the agent's own process
-  (not through a command) are only seen for decoys; the agent account closes that gap.
+- Agent rules read the commands an agent runs, and the audit system reports reads of watched
+  credential files and writes to startup files by any process, the agent's own included. Other
+  files read inside the agent's process are not seen; the agent account closes that gap.
+- Reverse shells are found by the minute: one that lives less than a minute can be missed (its
+  commands are still recorded).
 - Command rules that match program names can be evaded by renaming. Decoys, account/key/file
   integrity, outbound program tracking and hidden-process checks don't depend on names.
 

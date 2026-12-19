@@ -123,17 +123,27 @@ fn ppid(pid: u32) -> Option<u32> {
         .ok()
 }
 
-fn exe_args(pid: u32) -> (String, Vec<String>) {
+/// A process's exe and, for interpreters only, its first arguments (reading arguments goes
+/// through the process's memory: see `sys::read_proc_memory`).
+pub fn exe_args(pid: u32) -> (String, Vec<String>) {
     let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let args = std::fs::read(format!("/proc/{pid}/cmdline"))
-        .unwrap_or_default()
-        .split(|b| *b == 0)
-        .filter(|a| !a.is_empty())
-        .take(8)
-        .map(|a| String::from_utf8_lossy(a).into_owned())
-        .collect();
+    let b = exe.rsplit('/').next().unwrap_or("");
+    let interpreter = ["node", "bun", "deno", "python"]
+        .iter()
+        .any(|i| b.starts_with(i));
+    let args = if interpreter {
+        crate::sys::read_proc_memory(pid, "cmdline")
+            .unwrap_or_default()
+            .split(|b| *b == 0)
+            .filter(|a| !a.is_empty())
+            .take(8)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect()
+    } else {
+        vec![exe.clone()]
+    };
     (exe, args)
 }
 
@@ -286,7 +296,7 @@ impl Tagger {
             }
             // the tree is gone or was left (setsid, double fork): the markers agents set stay in
             // the environment unless cleared
-            let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+            let env = crate::sys::read_proc_memory(pid, "environ")?;
             self.spec
                 .marked(&env)
                 .map(|(t, p)| format!(" pahara_agent={t} pahara_agent_pid={p} pahara_agent_cwd="))

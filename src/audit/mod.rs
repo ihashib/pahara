@@ -386,6 +386,14 @@ pub fn run(cfg: &Config, secrets: Option<&Secrets>, state: &Path, mode: Mode) ->
             ctx.lists.write_manifest();
         }
     }
+    // keys and startup files come and go: keep their watches current
+    if mode == Mode::Run
+        && sys::has("auditctl")
+        && Path::new("/etc/audit/rules.d").is_dir()
+        && let Err(e) = crate::homes::refresh()
+    {
+        r.info(format!("home folder watches not refreshed: {e:#}"));
+    }
     base::snapshot_and_compare(&ctx, &mut r);
     if mode == Mode::Accept {
         let changes = ctx.lists.accept_all()?;

@@ -6,6 +6,7 @@ pub mod decoys;
 pub mod fortify;
 pub mod fsutil;
 pub mod guard;
+pub mod homes;
 pub mod ipc;
 pub mod lockdown;
 pub mod mail;

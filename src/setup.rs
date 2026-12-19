@@ -193,6 +193,9 @@ fn review(plan: &Plan, no_commands: bool) -> String {
             c.remote_syslog.target
         ));
     }
+    if has("auditctl") {
+        v.push("watch who reads credential files and who writes startup files in home folders (audit rules)".into());
+    }
     v.push(
         "take a baseline of this machine (a few minutes: keys, accounts, system files, ports)"
             .into(),
@@ -1088,6 +1091,12 @@ fn apply(a: &Answers, plan: &Plan, no_commands: bool, undo: &mut Undo) -> Result
             made.len()
         );
     }
+    if has("auditctl") && Path::new("/etc/audit/rules.d").is_dir() {
+        undo.file(Path::new(crate::homes::RULES));
+        undo.file(Path::new(crate::homes::MAP));
+        let n = crate::homes::refresh()?;
+        println!("home folders: {n} credential and startup files watched");
+    }
 
     // schedule
     let systemd = systemd_up() && !a.no_systemd;
@@ -1416,6 +1425,8 @@ pub fn remove() -> Result<Vec<String>> {
     done.push(format!("{} decoys removed", gone.len()));
     for f in [
         AUDIT_RULES,
+        crate::homes::RULES,
+        crate::homes::MAP,
         RSYSLOG,
         "/etc/systemd/system/pahara-audit.timer.d/schedule.conf",
     ] {
@@ -1784,7 +1795,16 @@ fn leftovers() -> Vec<String> {
         .iter()
         .chain(TARBALL_FILES.iter())
         .chain([crate::guard::AUTHORIZED].iter())
-        .chain([AUDIT_RULES, RSYSLOG, AUDITD_BACKUP, crate::decoys::RULES].iter())
+        .chain(
+            [
+                AUDIT_RULES,
+                RSYSLOG,
+                AUDITD_BACKUP,
+                crate::decoys::RULES,
+                crate::homes::RULES,
+            ]
+            .iter(),
+        )
         .filter(|p| Path::new(p).exists())
         .map(|p| p.to_string())
         .collect();

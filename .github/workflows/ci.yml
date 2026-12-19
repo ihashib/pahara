@@ -42,9 +42,9 @@ jobs:
           docker run --rm --cap-add NET_ADMIN --memory 768m \
             -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/harden-checks.sh:/opt/t.sh:ro" \
             ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
-      - name: Responder in a throwaway container with its own network (NET_ADMIN inside it only)
+      - name: Responder in a throwaway container with its own network (NET_ADMIN inside it only; SYS_PTRACE as its unit)
         run: |
-          docker run --rm --cap-add NET_ADMIN --memory 768m \
+          docker run --rm --cap-add NET_ADMIN --cap-add SYS_PTRACE --memory 768m \
             -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/respond-checks.sh:/opt/t.sh:ro" \
             ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
   supply-chain:

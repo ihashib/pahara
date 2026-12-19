@@ -399,6 +399,9 @@ fn watched() -> BTreeMap<PathBuf, Option<(PathBuf, u32)>> {
         "/root/.ssh/authorized_keys",
         "/root/.ssh/authorized_keys2",
         "/root/.ssh/rc",
+        "/root/.ssh/config",
+        "/root/.bashrc",
+        "/root/.profile",
         // programs run at login, boot or on a schedule, and library/name lookup config
         "/etc/anacrontab",
         "/etc/profile",
@@ -463,7 +466,19 @@ fn watched() -> BTreeMap<PathBuf, Option<(PathBuf, u32)>> {
         if home == "/root" {
             continue; // in the fixed list
         }
-        for f in [".ssh/authorized_keys", ".ssh/authorized_keys2", ".ssh/rc"] {
+        for f in [
+            ".ssh/authorized_keys",
+            ".ssh/authorized_keys2",
+            ".ssh/rc",
+            ".ssh/config",
+            ".bashrc",
+            ".bash_profile",
+            ".bash_login",
+            ".profile",
+            ".zshrc",
+            ".zprofile",
+            ".zshenv",
+        ] {
             let p = Path::new(&home).join(f);
             if std::fs::symlink_metadata(&p).is_ok() {
                 out.insert(p, Some((PathBuf::from(&home), uid)));
@@ -728,9 +743,8 @@ fn minute_facts(listed: &mut std::collections::HashSet<u32>) -> Minute {
             }
         };
         let exe = exe.display().to_string();
-        // also memfd programs (except runc's) and deleted temp files
         let path = exe.trim_end_matches(" (deleted)");
-        if [
+        let in_temp = [
             "/tmp/",
             "/var/tmp/",
             "/dev/shm/",
@@ -739,9 +753,22 @@ fn minute_facts(listed: &mut std::collections::HashSet<u32>) -> Minute {
             "/run/user/",
         ]
         .iter()
-        .any(|d| path.starts_with(d))
-            || (exe.starts_with("/memfd:") && !exe.starts_with("/memfd:runc_cloned"))
+        .any(|d| path.starts_with(d));
+        // no file: from memory (runc's own copy aside), or deleted with nothing in its place (a
+        // program still running after an upgrade has its new file at the same path)
+        let memfd = exe.starts_with("/memfd:") && !exe.starts_with("/memfd:runc_cloned");
+        let gone = exe.ends_with(" (deleted)")
+            && !in_temp
+            && std::fs::symlink_metadata(e.path().join("root").join(path.trim_start_matches('/')))
+                .is_err();
+        if let Some((remote, outbound)) = shell_socket(pid, &exe)
+            && m.socket_shells.len() < MAX_TEMP
         {
+            m.socket_shells.push((proc_of(pid, &exe), remote, outbound));
+        }
+        if (memfd || gone) && m.fileless.len() < MAX_TEMP {
+            m.fileless.push(proc_of(pid, &exe));
+        } else if in_temp {
             temp.push((pid, exe));
         }
     }
@@ -755,15 +782,120 @@ fn minute_facts(listed: &mut std::collections::HashSet<u32>) -> Minute {
             continue;
         }
         listed.insert(pid);
-        m.temp_exes.push(Proc {
-            pid,
-            exe: clean(&exe, 300),
-            cmd: cmdline(pid),
-            container: sys::container_of(pid).unwrap_or_default(),
-            ..Default::default()
-        });
+        let mut p = proc_of(pid, &exe);
+        p.cmd = cmdline(pid);
+        m.temp_exes.push(p);
     }
+    for p in m.fileless.iter_mut() {
+        p.cmd = cmdline(p.pid);
+    }
+    for (p, _, _) in m.socket_shells.iter_mut() {
+        p.cmd = cmdline(p.pid);
+    }
+    m.proc_reads_stuck = sys::proc_reads_stuck();
     m
+}
+
+/// A process for an alert: exe, account, container (no command line: see `cmdline`).
+fn proc_of(pid: u32, exe: &str) -> Proc {
+    let uid = sys::read(&format!("/proc/{pid}/status")).and_then(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .and_then(|u| u.split_whitespace().next()?.parse::<u32>().ok())
+    });
+    let user = uid
+        .map(|u| {
+            sys::all_accounts()
+                .into_iter()
+                .find(|a| a.1 == u)
+                .map(|a| a.0)
+                .unwrap_or_else(|| u.to_string())
+        })
+        .unwrap_or_default();
+    Proc {
+        pid,
+        user,
+        exe: clean(exe, 300),
+        container: sys::container_of(pid).unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+const SHELLS: [&str; 7] = ["bash", "sh", "dash", "zsh", "ksh", "fish", "busybox"];
+
+/// A shell whose stdin, stdout or stderr is a TCP connection to another machine: (remote
+/// address, outbound). Outbound (it connected out) is a reverse shell; inbound (from a listening
+/// port) is a bind shell or an inetd-style service.
+fn shell_socket(pid: u32, exe: &str) -> Option<(String, bool)> {
+    let base = exe.trim_end_matches(" (deleted)").rsplit('/').next()?;
+    if !SHELLS.contains(&base) {
+        return None;
+    }
+    let inodes: Vec<String> = (0..3)
+        .filter_map(|fd| std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok())
+        .filter_map(|l| {
+            l.to_str()?
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')
+                .map(String::from)
+        })
+        .collect();
+    if inodes.is_empty() {
+        return None;
+    }
+    // the process's own network namespace: containers included
+    let mut table = String::new();
+    for f in ["tcp", "tcp6"] {
+        table += &sys::read_capped(Path::new(&format!("/proc/{pid}/net/{f}")), 4 << 20)
+            .unwrap_or_default();
+    }
+    tcp_peer(&table, &inodes)
+}
+
+/// From /proc/net/tcp text: the remote address of the first socket with one of `inodes`, and
+/// whether it was made outbound (its local port isn't listening). Loopback peers don't count.
+pub fn tcp_peer(table: &str, inodes: &[String]) -> Option<(String, bool)> {
+    let rows: Vec<Vec<&str>> = table
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|w| w.len() > 9 && w[0].ends_with(':'))
+        .collect();
+    let port = |a: &str| a.rsplit(':').next().map(String::from);
+    let listening: std::collections::BTreeSet<String> = rows
+        .iter()
+        .filter(|w| w[3] == "0A")
+        .filter_map(|w| port(w[1]))
+        .collect();
+    let row = rows
+        .iter()
+        .find(|w| inodes.contains(&w[9].to_string()) && w[3] == "01")?;
+    let (ip, p) = row[2].rsplit_once(':')?;
+    let ip = hex_ip(ip)?;
+    if ip.is_loopback() {
+        return None;
+    }
+    let remote = format!("{ip}:{}", u16::from_str_radix(p, 16).ok()?);
+    let outbound = !port(row[1]).is_some_and(|lp| listening.contains(&lp));
+    Some((remote, outbound))
+}
+
+/// An address as /proc/net/tcp writes it: 32-bit words in host (little-endian) order.
+fn hex_ip(h: &str) -> Option<std::net::IpAddr> {
+    let words: Vec<u32> = (0..h.len() / 8)
+        .map(|i| u32::from_str_radix(&h[i * 8..i * 8 + 8], 16).map(u32::swap_bytes))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    match words.len() {
+        1 => Some(std::net::Ipv4Addr::from(words[0]).into()),
+        4 => {
+            let mut b = [0u8; 16];
+            for (i, w) in words.iter().enumerate() {
+                b[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
+            }
+            Some(std::net::IpAddr::from(std::net::Ipv6Addr::from(b)).to_canonical())
+        }
+        _ => None,
+    }
 }
 
 /// User-controlled text (path, command line) made safe for one alert line: control chars escaped,
@@ -968,6 +1100,30 @@ fn state_facts() -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_on_a_connection_it_made_is_outbound() {
+        let t = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1000 1 0 100 0 0 10 0
+   1: 0F02000A:D2F0 0A01A8C0:115C 01 00000000:00000000 00:00000000 00000000  1000        0 2000 1 0 20 4 30 10 -1
+   2: 0F02000A:0016 0B01A8C0:C350 01 00000000:00000000 00:00000000 00000000     0        0 3000 1 0 20 4 30 10 -1
+   3: 0100007F:D2F1 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 4000 1 0 20 4 30 10 -1
+";
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // 10.0.2.15:53999 -> 192.168.1.10:4444
+        assert_eq!(
+            tcp_peer(t, &s(&["2000"])),
+            Some(("192.168.1.10:4444".into(), true))
+        );
+        // into the listening SSH port: inbound
+        assert_eq!(
+            tcp_peer(t, &s(&["3000"])),
+            Some(("192.168.1.11:50000".into(), false))
+        );
+        // loopback and unknown sockets: nothing
+        assert_eq!(tcp_peer(t, &s(&["4000"])), None);
+        assert_eq!(tcp_peer(t, &s(&["9"])), None);
+    }
 
     #[test]
     fn diffs_show_what_changed_and_hide_key_bodies() {

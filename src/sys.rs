@@ -259,6 +259,39 @@ pub fn container_in(cgroup: &str) -> Option<String> {
     None
 }
 
+/// Reads of /proc/PID/{cmdline,environ} stuck right now.
+static STUCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// /proc/PID/cmdline or environ, at most 64 KiB. These read the process's memory, which it can back
+/// with a FUSE file that never answers: the read runs on its own thread and is given up after
+/// 300 ms. After 8 stuck reads, none are tried (None) until one of them comes back.
+pub fn read_proc_memory(pid: u32, file: &str) -> Option<Vec<u8>> {
+    use std::sync::atomic::Ordering;
+    if STUCK.load(Ordering::Relaxed) >= 8 {
+        return None;
+    }
+    let path = format!("/proc/{pid}/{file}");
+    let (tx, rx) = std::sync::mpsc::channel();
+    STUCK.fetch_add(1, Ordering::Relaxed);
+    std::thread::Builder::new()
+        .name("proc-read".into())
+        .spawn(move || {
+            let r = std::fs::File::open(&path).ok().and_then(|f| {
+                let mut b = Vec::new();
+                f.take(64 << 10).read_to_end(&mut b).ok().map(|_| b)
+            });
+            STUCK.fetch_sub(1, Ordering::Relaxed);
+            let _ = tx.send(r);
+        })
+        .ok()?;
+    rx.recv_timeout(Duration::from_millis(300)).ok().flatten()
+}
+
+/// True while reads of process memory are being skipped because earlier ones never returned.
+pub fn proc_reads_stuck() -> bool {
+    STUCK.load(std::sync::atomic::Ordering::Relaxed) >= 8
+}
+
 /// At most `cap` bytes of a regular file (see `open_regular`).
 pub fn read_capped(path: &Path, cap: u64) -> Option<String> {
     let f = open_regular(path)?;

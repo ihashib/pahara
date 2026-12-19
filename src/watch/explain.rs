@@ -141,6 +141,46 @@ pub fn explain(cat: &str, text: &str) -> Plain {
 fn explain_host(cat: &str, text: &str) -> Plain {
     let t = text;
     match cat {
+        "attack" if t.starts_with("CREDENTIAL FILE READ") => p(
+            "cred-read",
+            1,
+            "Credential file read by an unexpected program",
+            short(t.split_once(": ").map_or(t, |x| x.1), 200),
+            "SSH keys, cloud and GitHub tokens and browser logins are only read by their own tools. Another program reading one is how stolen credentials leave a machine.",
+            "Yours (a backup, a script): add its full path to agents.credential_readers. Not yours: treat the credential as stolen: replace the key or token, then look for how the program got here.",
+        ),
+        "attack" if t.starts_with("STARTUP FILE NOW RUNS") => p(
+            "start-risky",
+            0,
+            "Startup file now runs something risky",
+            short(t.split_once(": ").map_or(t, |x| x.1), 200),
+            "A line added to a login file downloads and runs code, decodes hidden code, opens a connection or forces a library into programs: the usual way to get back in at every login.",
+            "Not yours: remove the line, then find what wrote it (sudo pahara alerts --raw).",
+        ),
+        "attack" if t.starts_with("STARTUP FILE CHANGED") => p(
+            "start-script",
+            1,
+            "Startup file changed by a program",
+            short(t.split_once(": ").map_or(t, |x| x.1), 200),
+            "A login or startup file was written by a script, job or service rather than by someone at a terminal. Installers do this sometimes; so does malware that wants to come back.",
+            "Check the change (sudo pahara alerts --raw) is from something you installed.",
+        ),
+        "attack" if t.starts_with("PROGRAM RUNNING WITHOUT A FILE") => p(
+            "fileless",
+            0,
+            "Program running without a file",
+            short(t, 200),
+            "A program loaded straight into memory, or whose file was deleted after it started, leaves nothing on disk to find: a common way for malware to hide. Few normal programs do it.",
+            "Not something you know: treat it as a break-in. Save what it is (sudo ls -l /proc/PID/exe; sudo cat /proc/PID/maps), then stop it and run sudo pahara audit --dry-run.",
+        ),
+        "attack" if t.starts_with("REVERSE SHELL") || t.starts_with("SHELL ON A NETWORK") => p(
+            "socket-shell",
+            0,
+            "Shell on a network connection",
+            short(t, 200),
+            "A command shell whose keyboard and screen are a network connection: someone on the other end is typing commands here. Inside a container it concerns that container.",
+            "Not you: treat it as a break-in. Note the address, stop the shell (sudo kill PID) and run sudo pahara audit --dry-run.",
+        ),
         "attack" | "command" => command(t),
         "decoy" => decoy(t),
         "agent" if t.starts_with("AGENT STOPPED") => p(

@@ -246,6 +246,24 @@ The strongest setup is a separate account (setup offers `agent`, or list any in 
 everything it runs counts as an agent's, and the kernel keeps it from your keys and files. Start
 agents with `sudo -iu agent`; share a project with it through a group or an ACL.
 
+## Credentials, startup files, hidden programs
+
+On every profile, never quieted:
+
+- **Credential files** in home folders (private SSH keys, cloud, GitHub, Docker and Kubernetes
+  tokens, `.netrc`, `.npmrc`, GPG private keys, browser cookie and password stores): a read by
+  anything but the file's own tools alerts; by an agent, freezes it. A backup program that reads
+  them: add its full path to `agents.credential_readers`.
+- **Startup files** (shell rc files, `~/.ssh/config`, `authorized_keys`, autostart, user systemd
+  units): a write by a script, job or service alerts; by an agent, freezes it; by an owner at
+  their terminal on a workstation, a note with the diff. A new line that downloads and runs,
+  decodes, opens a connection or forces a library alerts whoever wrote it.
+- **Programs with no file** (loaded into memory, or deleted after starting): alert.
+- **A shell on a network connection**: one that connected out (a reverse shell) is a break-in
+  sign; one on a listening port (a bind shell, an inetd service) alerts.
+
+The watched files are refreshed by setup and by every audit, as keys and profiles come and go.
+
 ## Automatic response
 
 Triggers (each needs root to cause):
@@ -495,6 +513,7 @@ If the scanned machines run pahara, add this machine to their `autoban.never`.
 | programs | [] | extra agent program names |
 | markers | [] | extra environment markers (`NAME` or `NAME=VALUE`) |
 | users | [] | accounts that only run agents |
+| credential_readers | [] | programs (full paths) allowed to read credential files, e.g. a backup tool |
 
 ### [[owner]]
 One block per person.

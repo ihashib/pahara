@@ -100,6 +100,16 @@ pub struct Minute {
     /// Processes whose exe couldn't be read (missing CAP_SYS_PTRACE); not checked.
     #[serde(default)]
     pub exe_unreadable: u32,
+    /// Programs with no file: run from memory (memfd) or from a file deleted for good.
+    #[serde(default)]
+    pub fileless: Vec<Proc>,
+    /// Shells whose input or output is a TCP connection: (shell, remote address, outbound).
+    #[serde(default)]
+    pub socket_shells: Vec<(Proc, String, bool)>,
+    /// Reads of process memory (command lines, environments) are being skipped: some never
+    /// returned.
+    #[serde(default)]
+    pub proc_reads_stuck: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
