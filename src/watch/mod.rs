@@ -7,3 +7,4 @@ pub mod explain;
 pub mod notify;
 pub mod spool;
 pub mod tiers;
+pub mod view;

@@ -75,14 +75,16 @@ enum Command {
 
     /// Send a test to ntfy and the webhook through the running watch.
     TestNotify,
-    /// Show recent alerts with ids, newest last.
+    /// Show recent alerts, newest last; with an id, that alert in full.
     Alerts {
-        /// Number of lines.
+        /// Alert id (8 hex characters).
+        id: Option<String>,
+        /// Number of entries.
         #[arg(short, default_value_t = 30)]
         n: usize,
-        /// All events, not just alerts.
+        /// Log lines as written, every event (not just alerts).
         #[arg(long)]
-        all: bool,
+        raw: bool,
     },
 
     /// Send an alert's repeats to the digest for 24 hours. Not for break-in signs.
@@ -231,8 +233,13 @@ enum Command {
     /// Apply the analyzer sandbox and test it (tests, support).
     #[command(hide = true)]
     SandboxSelftest { state: PathBuf },
-    /// Services, last audit, flags, bans.
+    /// Protection state, responses, email health, services, last audit.
     Status {
+        #[arg(long, default_value = audit::STATE_DIR)]
+        state: PathBuf,
+    },
+    /// Show the last audit report (what the audit email said).
+    Report {
         #[arg(long, default_value = audit::STATE_DIR)]
         state: PathBuf,
     },
@@ -356,16 +363,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Alerts { n, all } => {
+        Command::Alerts { id, n, raw } => {
             let log = Path::new("/var/lib/pahara/watch/events.log");
             let text = sys::read_tail(log, 4 << 20)
                 .context("no events log yet (is the watch running?)")?;
-            let lines: Vec<&str> = text
-                .lines()
-                .filter(|l| all || l.split_whitespace().nth(2) == Some("ALERT"))
-                .collect();
-            for l in &lines[lines.len().saturating_sub(n)..] {
-                println!("{l}");
+            if let Some(id) = id {
+                let one = watch::view::one(&text, &id)
+                    .with_context(|| format!("no alert {id} in the recent log"))?;
+                print!("{one}");
+            } else if raw {
+                let lines: Vec<&str> = text.lines().collect();
+                for l in &lines[lines.len().saturating_sub(n)..] {
+                    println!("{l}");
+                }
+            } else {
+                let width = std::env::var("COLUMNS")
+                    .ok()
+                    .and_then(|c| c.parse().ok())
+                    .unwrap_or(100);
+                print!("{}", watch::view::list(&text, n, width));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -408,7 +424,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             }
             println!(
-                "No result within 45 seconds; see sudo pahara alerts --all (or no ntfy / webhook is set up)"
+                "No result within 45 seconds; see sudo pahara alerts --raw (or no ntfy / webhook is set up)"
             );
             Ok(ExitCode::from(1))
         }
@@ -620,45 +636,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             })
         }
         Command::Status { state } => {
-            for u in [
-                "pahara-collector",
-                "pahara-analyzer",
-                "pahara-responder",
-                "pahara-audit.timer",
-                "auditd",
-            ] {
-                let s = sys::run("systemctl", &["is-active", u], sys::secs(10)).stdout;
-                println!("{u:<24} {}", s.trim());
-            }
-            let read =
-                |f: &str| sys::read_capped(&state.join(f), 4096).map(|s| s.trim().to_string());
-            println!(
-                "last audit:              {}",
-                read("last-run").unwrap_or_else(|| "never".into())
-            );
-            println!(
-                "hardening:               {}/100",
-                read("hardening.score").unwrap_or_else(|| "?".into())
-            );
-            println!("crypto:                  {}", pahara::tls::describe());
-            if let Some(t) = read("LOCKDOWN") {
-                println!("LOCKDOWN since {t} (sudo pahara unlock)");
-            }
-            if let Some(t) = read("ISOLATED") {
-                println!("ISOLATED from the network since {t} (sudo pahara release)");
-            }
-            let bans = respond::bans();
-            println!("banned now:              {}", bans.lines().count());
-            let mut ev: Vec<String> = std::fs::read_dir(state.join("evidence"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path().display().to_string())
-                .collect();
-            ev.sort();
-            for e in ev.iter().rev().take(3) {
-                println!("evidence:                {e}");
-            }
+            let c = Config::load(&cli.config).ok();
+            print!("{}", pahara::status::report(c.as_ref(), &state));
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Report { state } => {
+            let r = sys::read_capped(&state.join("last-report.txt"), 4 << 20)
+                .context("no audit report yet (sudo pahara audit runs one)")?;
+            print!("{r}");
             Ok(ExitCode::SUCCESS)
         }
         Command::Bans => {

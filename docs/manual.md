@@ -61,7 +61,8 @@ The install script refuses downgrades unless `ALLOW_DOWNGRADE=1`.
 2. Audit schedule: daily/weekly/monthly, hour, time zone.
 3. Response to a break-in sign: isolate (default), lockdown or email, and which addresses may
    still SSH in during isolation.
-4. Optional: silence alarm URL, syslog server.
+4. Response to a critical audit finding: lockdown (default, shows what it stops) or email only.
+5. Optional: silence alarm URL, syslog server.
 
 Every question has a flag (`pahara setup --help`); `--yes` takes the defaults.
 
@@ -216,7 +217,8 @@ Checks:
 Results:
 
 - **Critical**: root-only intrusion signs (extra uid 0, `ld.so.preload`, modified system binaries,
-  hidden processes/modules, miner as root). Action per `response.on_critical` (`lockdown` or `email`).
+  hidden processes/modules, miner as root). Emailed first, then a lockdown stops what `[lockdown]`
+  lists (`response.on_critical = "email"` only reports).
 - **Needs your check**: root-only changes that may be yours (new keys, users, sudoers, setuid-root
   files, SSH settings, password logins).
 - **Warnings**: vulnerabilities, hardening regressions, new ports, expiring certificates, stale
@@ -255,8 +257,10 @@ A lockdown never stops SSH, Tailscale or pahara, even if the settings name them.
 All need `sudo`.
 
 ```
-pahara status                    services, last audit, hardening score, flags, bans
-pahara alerts [-n 30] [--all]    recent alerts with ids (--all: every event)
+pahara status                    normal / isolated / locked down, responses, email health,
+                                 services, next and last audit, bans
+pahara report                    the last audit report (same as its email)
+pahara alerts [ID] [-n 30] [--raw] recent alerts, repeats folded; ID: one in full; --raw: every event
 pahara ack <id>                  hold back an alert's repeats for 24 h
 pahara audit [--dry-run]         run an audit now (--dry-run: print only)
 pahara audit --accept            accept the current state as baseline
@@ -320,7 +324,7 @@ Re-run `sudo pahara setup` after changing the schedule, decoys or remote logging
 | Key | Default | |
 |---|---|---|
 | stop_docker | true | stop running containers |
-| kill_names | `["cloudflared", "ngrok"]` | stop by exact name |
+| kill_names | ["cloudflared", "ngrok"] | stop by exact name (e.g. tunnels) |
 | stop_units | [] | systemd units to stop |
 | kill_ports | [] | stop listeners on these TCP ports |
 | kill_patterns | [] | stop processes matching the command line |
@@ -430,7 +434,7 @@ with it command and decoy detection).
 | Symptom | Fix |
 |---|---|
 | No test email | `sudo pahara test-mail` shows the server error |
-| Unclear alert | `sudo pahara alerts --all` |
+| Unclear alert | `sudo pahara alerts ID` (what it means, what to do), `--raw` for every event |
 | Repeating alert | `sudo pahara ack <id>`, or adjust `alerts.per_day` |
 | Audit flags your own change | `sudo pahara audit --accept` |
 | No decoy or command alerts | auditd not running: `sudo pahara harden --apply auditd`, then `sudo pahara setup` |

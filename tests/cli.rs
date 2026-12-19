@@ -72,7 +72,11 @@ fn migrate_writes_both_files_with_safe_modes_then_check_config_passes() {
     let settings_problems: Vec<&str> = stdout
         .lines()
         .filter(|l| l.trim_start().starts_with("- "))
-        .filter(|l| !l.contains("is not installed") && !l.contains("no way back in"))
+        .filter(|l| {
+            !l.contains("is not installed")
+                && !l.contains("no way back in")
+                && !l.contains("older shell tool")
+        })
         .collect();
     assert!(
         out.status.success() || settings_problems.is_empty(),

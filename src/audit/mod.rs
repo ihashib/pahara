@@ -415,11 +415,29 @@ pub fn run(cfg: &Config, secrets: Option<&Secrets>, state: &Path, mode: Mode) ->
     extra::outside_scan(&ctx, &mut r);
     base::info(&ctx, &mut r);
 
+    use crate::watch::explain::marker;
     let host = sys::hostname();
     let when = jiff::Zoned::now().strftime("%F %T %Z").to_string();
     if mode == Mode::Run && !r.crit.is_empty() && !state.join("LOCKDOWN").exists() {
         match cfg.response.on_critical {
-            OnCritical::Lockdown => r.action = lockdown::lock(cfg, state),
+            OnCritical::Lockdown => {
+                // warn first: a local file hand-over, so it can't hold up the lockdown; the
+                // analyzer sends it while the lockdown runs
+                let warn = (
+                    format!("{} [{host}] Audit: CRITICAL, locking down", marker(0)),
+                    format!(
+                        "The nightly audit found:\n{}\n\nLocking down now. It stops: {}\nThe full report follows.\n",
+                        r.crit
+                            .iter()
+                            .map(|c| format!("  - {c}"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        crate::setup::lockdown_summary(cfg)
+                    ),
+                );
+                let _ = crate::watch::spool::hand_over(Some(&warn));
+                r.action = lockdown::lock(cfg, state)
+            }
             OnCritical::Email => r.action = vec!["none (response.on_critical = email)".into()],
         }
         r.action.push("to look: log in, then pahara audit --dry-run; when safe: pahara audit --accept, pahara unlock".into());
@@ -464,7 +482,7 @@ pub fn run(cfg: &Config, secrets: Option<&Secrets>, state: &Path, mode: Mode) ->
         let warn_due = !r.warn.is_empty()
             && (last_key != warn_key || today - last_day.trim().parse::<i64>().unwrap_or(0) >= 7);
         // every audit emails its result, including all clear
-        use crate::watch::explain::{ALL_CLEAR, marker};
+        use crate::watch::explain::ALL_CLEAR;
         let n = |k: usize, one: &str, many: &str| {
             if k == 1 {
                 format!("1 {one}")
@@ -494,6 +512,12 @@ pub fn run(cfg: &Config, secrets: Option<&Secrets>, state: &Path, mode: Mode) ->
         } else {
             format!("{ALL_CLEAR} [{host}] Audit: all clear")
         };
+        // kept for `pahara report`
+        let _ = crate::fsutil::write_atomic(
+            &state.join("last-report.txt"),
+            format!("{subject}\n\n{text}").as_bytes(),
+            0o600,
+        );
         let mail = Some((subject, text.clone()));
         // The analyzer normally sends the report and pings the heartbeat, so root never reads a
         // server reply. Reports it never picked up (down for two hours) are sent here.

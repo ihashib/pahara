@@ -214,6 +214,7 @@ impl Default for Response {
     }
 }
 
+/// What a lockdown stops. SSH, Tailscale and pahara are never stopped.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Lockdown {
@@ -607,6 +608,9 @@ impl Config {
         if (self.autoban.enabled || self.response.live == Live::Isolate) && !crate::sys::has("nft")
         {
             p.push("nftables (nft) is not installed: bans and isolation cannot work (apt install nftables)".into());
+        }
+        if std::path::Path::new(crate::setup::OLD_CRON).exists() {
+            p.push(format!("the older shell tool still runs from {} with its own lockdown: sudo mv {0} {0}.disabled", crate::setup::OLD_CRON));
         }
         p
     }

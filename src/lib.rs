@@ -13,6 +13,7 @@ pub mod migrate;
 pub mod respond;
 pub mod sandbox;
 pub mod setup;
+pub mod status;
 pub mod sys;
 pub mod tls;
 pub mod watch;

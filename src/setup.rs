@@ -204,15 +204,59 @@ fn review(plan: &Plan, no_commands: bool) -> String {
     for (i, x) in v.iter().enumerate() {
         out += &format!("  {}. {x}\n", i + 1);
     }
+    let lockdown = lockdown_summary(c);
     out += &format!(
         "\nAfterwards, on a near-certain break-in sign, pahara will: {live}.\nOn a critical audit finding: {}.\n",
         match c.response.on_critical {
-            crate::config::OnCritical::Lockdown => "lock down (stop what [lockdown] lists)",
-            _ => "email you",
+            crate::config::OnCritical::Lockdown => format!("lock down, which stops: {lockdown}"),
+            _ => "email you".to_string(),
         }
     );
+    if c.response.live == crate::config::Live::Lockdown {
+        out += &format!("A lockdown stops: {lockdown}.\n");
+    }
     out += "Nothing else is changed. If any step fails, every step is undone.";
     out
+}
+
+/// What a lockdown would stop on this machine, named concretely (running containers counted now).
+pub fn lockdown_summary(c: &Config) -> String {
+    let l = &c.lockdown;
+    let mut v: Vec<String> = vec![];
+    if l.stop_docker {
+        let n = run("docker", &["ps", "-q"], secs(20))
+            .stdout
+            .lines()
+            .count();
+        v.push(format!("all running containers ({n} now)"));
+    }
+    if !l.kill_names.is_empty() {
+        v.push(format!("programs {}", l.kill_names.join(", ")));
+    }
+    if !l.stop_units.is_empty() {
+        v.push(format!("services {}", l.stop_units.join(", ")));
+    }
+    if !l.kill_ports.is_empty() {
+        v.push(format!(
+            "whatever listens on ports {}",
+            l.kill_ports
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !l.kill_patterns.is_empty() {
+        v.push(format!("processes matching {}", l.kill_patterns.join(", ")));
+    }
+    if !l.crontab_users.is_empty() {
+        v.push(format!("the crontabs of {}", l.crontab_users.join(", ")));
+    }
+    if v.is_empty() {
+        "nothing (the [lockdown] list is empty; SSH and Tailscale always stay up)".into()
+    } else {
+        v.join("; ")
+    }
 }
 
 fn cfg_heartbeat_empty(c: &Config) -> bool {
@@ -366,6 +410,19 @@ fn settings(a: &Answers) -> Result<Plan> {
         if cfg.response.live == Live::Isolate {
             way_back_in(a, &mut cfg);
         }
+        println!("== When the nightly audit finds a critical problem");
+        if !a.yes {
+            println!(
+                "  1) lockdown   email, then stop: {}",
+                lockdown_summary(&cfg)
+            );
+            println!("  2) email      only report it");
+            println!("  Change later: response.on_critical and [lockdown] in the settings.");
+        }
+        cfg.response.on_critical = match ask("choose", "1", a.yes).trim() {
+            "2" | "email" => crate::config::OnCritical::Email,
+            _ => crate::config::OnCritical::Lockdown,
+        };
         cfg.heartbeat.url = a.heartbeat.clone().unwrap_or_else(|| {
             ask(
                 "silence alarm ping URL (healthchecks.io, Uptime Kuma...; empty to skip)",
@@ -1087,7 +1144,29 @@ fn remote_syslog(cfg: &Config) -> Result<()> {
 
 /// The older shell version watches the same things with its own decoys and bans; two watchers
 /// conflict.
+/// The older shell tool's cron job. It runs its own lockdown and email.
+pub const OLD_CRON: &str = "/etc/cron.d/server-audit";
+
 fn old_tool(a: &Answers) {
+    if Path::new(OLD_CRON).exists() {
+        let off = ask(
+            &format!(
+                "the older shell tool still runs from {OLD_CRON} (its own lockdown and email); turn it off now? (y/n)"
+            ),
+            "y",
+            a.yes,
+        );
+        // cron skips file names with a dot, so a rename turns it off and keeps it
+        let to = format!("{OLD_CRON}.disabled");
+        if off.starts_with('y') {
+            match std::fs::rename(OLD_CRON, &to) {
+                Ok(()) => println!("{OLD_CRON}: off (kept as {to})"),
+                Err(e) => println!("could not turn it off ({e}): sudo mv {OLD_CRON} {to}"),
+            }
+        } else {
+            println!("!! left on: it can lock down on its own. Later: sudo mv {OLD_CRON} {to}");
+        }
+    }
     for old in ["server-watch.service", "server-audit.timer"] {
         if !run("systemctl", &["is-enabled", "--quiet", old], secs(10)).ok {
             continue;
@@ -1201,7 +1280,7 @@ const TARBALL_FILES: [&str; 10] = [
 
 /// What pahara saw, kept on removal (relative to the state dir): evidence, alert history, unsent
 /// alerts, audit results. Never the mail password.
-const RECORDS: [&str; 10] = [
+const RECORDS: [&str; 11] = [
     "evidence",
     "watch/events.log",
     "watch/events.log.1",
@@ -1212,6 +1291,7 @@ const RECORDS: [&str; 10] = [
     "vulns.txt",
     "hardening.score",
     "last-run",
+    "last-report.txt",
 ];
 
 /// Copy the records to a new root-only dir in /root (symlinks copied as links). Ok(None): nothing
