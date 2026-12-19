@@ -558,7 +558,9 @@ const HIGH_TOOLS: [&str; 18] = [
 const CONTAINER_LOCAL: [&str; 3] = ["new admin account", "reading password hashes", "setuid bit"];
 
 /// Rules about one program, matched only against the program that actually ran (see `ran_as`).
-const PROGRAM_RULES: [&str; 6] = [
+const PROGRAM_RULES: [&str; 8] = [
+    "erasing login records",
+    "wiping logs",
     "turning off a defence",
     "new admin account",
     "setuid bit",
@@ -577,9 +579,14 @@ fn ran_as(exe: &str, args: &[String]) -> Vec<String> {
     if let Some(a0) = args.first() {
         out.push(format!("{} {}", base(a0), rest(1)));
     }
+    // the interpreter's name, maybe with a version (python3.12); not just a prefix (sha256sum)
+    let b = base(exe);
     let interp = ["python", "perl", "ruby", "sh", "bash", "dash", "node"]
         .iter()
-        .any(|i| base(exe).starts_with(i));
+        .any(|i| {
+            b.strip_prefix(i)
+                .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        });
     if interp && let Some(script) = args.get(1).filter(|a| !a.starts_with('-')) {
         out.push(format!("{} {}", base(script), rest(2)));
     }
@@ -613,6 +620,20 @@ static ROTATED_LOG: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+/// Shell redirects that empty a log: matched on the whole command text.
+static REDIRECTS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    [
+        (
+            r">\s*/var/log/(?:wtmp|btmp|lastlog)\b",
+            "erasing login records",
+        ),
+        (r">\s*/var/log/(?:auth|syslog)", "wiping logs"),
+    ]
+    .iter()
+    .map(|(r, w)| (Regex::new(r).unwrap(), *w))
+    .collect()
+});
+
 static PATTERNS: LazyLock<Vec<(Regex, &'static str, bool)>> = LazyLock::new(|| {
     [
         (r"/dev/(?:tcp|udp)/[^/\s]+", "network socket from a shell", false),
@@ -626,8 +647,10 @@ static PATTERNS: LazyLock<Vec<(Regex, &'static str, bool)>> = LazyLock::new(|| {
         (r"\b(?:python3?|perl|ruby|php)\s+-[a-z]*[ce]\b.*(?:exec|eval|system|base64|socket)", "one-line script runner", false),
         (r"\bchmod\s+(?:[ugo]*\+s|[0-7]?[4-7][0-7]{3})\b", "setuid bit", false),
         (r"\b(?:history\s+-c|unset\s+HISTFILE|HISTFILE=/dev/null|HISTSIZE=0)", "hiding shell history", false),
-        (r"\b(?:shred|truncate|rm)\b.*/var/log/(?:wtmp|btmp|lastlog)\b|>\s*/var/log/(?:wtmp|btmp|lastlog)\b", "erasing login records", true),
-        (r"(?:shred|truncate|rm)\b.*\s/var/log/|>\s*/var/log/(?:auth|syslog)|\bjournalctl\s+--vacuum", "wiping logs", false),
+        // the program that ran (a long sha256sum or tar list that names /var/log doesn't count);
+        // shell redirects into these files are in REDIRECTS
+        (r"(?:shred|truncate|rm)\b.*/var/log/(?:wtmp|btmp|lastlog)\b", "erasing login records", true),
+        (r"(?:shred|truncate|rm)\b.*\s/var/log/|journalctl\s+--vacuum", "wiping logs", false),
         // whole firewall or built-in chain flushed (not ufw's own ufw-* chains), ufw disabled (also
         // --force), auditing off, or a guard service stopped (not pahara's undo timers)
         (r"\b(?:ufw\s+(?:--force\s+)?disable|ip6?tables(?:\s+-[tw]\s*\S*)*\s+-F(?:\s*$|\s+(?:INPUT|OUTPUT|FORWARD)\b|\s+-)|nft\s+flush\s+ruleset|auditctl\s+(?:-e\s*0|-D)|systemctl\s+(?:stop|disable|mask)\s+(?:ufw|fail2ban|auditd|tailscaled|pahara-(?:collector|analyzer|responder|audit)))", "turning off a defence", false),
@@ -1097,6 +1120,11 @@ impl ExecWatch {
                 why.push(w.to_string());
             }
         }
+        for (rx, w) in REDIRECTS.iter() {
+            if rx.is_match(&cmd) && !why.iter().any(|x| x == w) {
+                why.push(w.to_string());
+            }
+        }
         if why.iter().any(|w| w == "network socket from a shell")
             && why.iter().any(|w| w == "interactive shell redirect")
         {
@@ -1221,6 +1249,16 @@ mod tests {
         out
     }
 
+    /// EXECVE fields for a command line, one argument per word.
+    fn argv(cmd: &str) -> String {
+        let w: Vec<&str> = cmd.split_whitespace().collect();
+        let mut out = format!("argc={}", w.len());
+        for (i, a) in w.iter().enumerate() {
+            out += &format!(" a{i}={}", hex(a));
+        }
+        out
+    }
+
     fn high(f: &[Find]) -> bool {
         f.iter().any(|x| matches!(x, Find::High { .. }))
     }
@@ -1267,11 +1305,8 @@ mod tests {
         let f = exec(
             &mut w,
             3,
-            &agent.replace("/usr/bin/cat", "/usr/bin/bash"),
-            &format!(
-                "argc=3 a0=\"bash\" a1=\"-c\" a2={}",
-                hex("rm /var/log/app/old.log")
-            ),
+            &agent.replace("/usr/bin/cat", "/usr/bin/chmod"),
+            &argv("chmod u+s target/debug/tool"),
         );
         assert!(
             matches!(
@@ -1543,7 +1578,7 @@ mod tests {
                 &mut w,
                 n,
                 &format!("pid=84 auid={auid} uid=0 exe=\"/usr/bin/rm\""),
-                &format!("argc=1 a0={}", hex(cmd)),
+                &argv(cmd),
             );
             assert_eq!(
                 format!("{f:?}").contains("wiping logs")
@@ -1552,6 +1587,25 @@ mod tests {
                 "{cmd}: {f:?}"
             );
         }
+        // a long read-only list that names rm and /var/log isn't erasing anything (the purge
+        // test's filesystem snapshot); a shell redirect that empties a login record is
+        let f = exec(
+            &mut w,
+            65,
+            "pid=85 auid=1000 uid=0 exe=\"/usr/bin/sha256sum\"",
+            &argv("sha256sum /etc/alternatives/rm /etc/shadow- /var/log/wtmp /var/log/auth.log"),
+        );
+        assert!(f.is_empty(), "{f:?}");
+        let f = exec(
+            &mut w,
+            66,
+            "pid=86 auid=1000 uid=0 exe=\"/usr/bin/bash\"",
+            &format!(
+                "argc=3 a0=\"bash\" a1=\"-c\" a2={}",
+                hex("cat /dev/null > /var/log/wtmp")
+            ),
+        );
+        assert!(format!("{f:?}").contains("erasing login records"), "{f:?}");
         // a program's name as text inside another command doesn't trigger its rule; the program
         // itself does
         for (n, exe, argv, flagged) in [
