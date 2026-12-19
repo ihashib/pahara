@@ -59,10 +59,12 @@ The install script refuses downgrades unless `ALLOW_DOWNGRADE=1`.
 
 1. Mail: SMTP URL (`smtps://host:465` or `smtp://host:587`), login, password, recipients.
 2. Audit schedule: daily/weekly/monthly, hour, time zone.
-3. Response to a break-in sign: isolate (default), lockdown or email, and which addresses may
+3. Owners: the accounts of the people who work on the machine, and which of each account's SSH
+   keys are theirs.
+4. Response to a break-in sign: isolate (default), lockdown or email, and which addresses may
    still SSH in during isolation.
-4. Response to a critical audit finding: lockdown (default, shows what it stops) or email only.
-5. Optional: silence alarm URL, syslog server.
+5. Response to a critical audit finding: lockdown (default, shows what it stops) or email only.
+6. Optional: silence alarm URL, syslog server.
 
 Every question has a flag (`pahara setup --help`); `--yes` takes the defaults.
 
@@ -172,6 +174,28 @@ Secrets go in `secrets.toml`: `ntfy_token`, `webhook_secret`. With a secret, req
 the email says. Three failures in a row are reported by email and pause the silence alarm.
 `sudo pahara test-notify` tests both.
 
+## Owners
+
+Owners are the people who work on the machine. They are known by SSH key (and Tailscale login),
+never by address: many people can share one IPv4 address.
+
+- An owner's key: a note, from any address.
+- Any other key on an owner's account: an urgent alert, every time.
+- Password and root logins: an alert, as without owners.
+- Accounts that aren't owners (deploy users): new keys and addresses are learned on first sight.
+
+With no owners set, every account works the last way.
+
+```
+sudo pahara owners list
+sudo pahara owners add USER                    # all keys in USER's authorized_keys
+sudo pahara owners add USER --key SHA256:...   # only this key
+sudo pahara owners remove USER [--key SHA256:...]
+```
+
+An account's `authorized_keys` can hold other people's keys; register only the owner's own. Every
+change to the owners is emailed with the rest of the settings' changes.
+
 ## Automatic response
 
 Triggers (each needs root to cause):
@@ -270,6 +294,7 @@ pahara test-notify               test ntfy and webhook
 pahara bans / unban <ip>         list or lift bans
 pahara release                   lift isolation
 pahara unlock                    lift a lockdown, restore saved crontabs
+pahara owners list|add|remove    who works here (by SSH key)
 pahara decoys list|install|remove
 pahara harden [--apply ...|--confirm STEP|--undo STEP]
 pahara setup [--remove]          set up, or switch off (emailed code)
@@ -407,6 +432,15 @@ Re-run `sudo pahara setup` after changing the schedule, decoys or remote logging
 | outside_ports | [] | empty = ~60 common ports |
 
 If the scanned machines run pahara, add this machine to their `autoban.never`.
+
+### [[owner]]
+One block per person.
+
+| Key | Default | |
+|---|---|---|
+| user | | login account |
+| keys | [] | SSH key fingerprints (`SHA256:...`, from `ssh-keygen -lf`) |
+| tailscale | "" | Tailscale login (`name@example.com`) |
 
 ## Files
 

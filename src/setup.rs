@@ -33,6 +33,8 @@ pub struct Answers {
     pub live: Option<String>,
     /// Addresses/ranges allowed to SSH in during isolation.
     pub isolate_allow: Option<String>,
+    /// Owner accounts, comma-separated.
+    pub owner: Option<String>,
     pub heartbeat: Option<String>,
     pub remote_syslog: Option<String>,
     pub no_commands: bool,
@@ -184,6 +186,18 @@ fn review(plan: &Plan, no_commands: bool) -> String {
         "take a baseline of this machine (a few minutes: keys, accounts, system files, ports)"
             .into(),
     );
+    if c.owners.is_empty() {
+        v.push("no owners: SSH keys and addresses are learned as they log in".into());
+    } else {
+        v.push(format!(
+            "owners (known by SSH key): {}",
+            c.owners
+                .iter()
+                .map(|o| format!("{} ({} keys)", o.user, o.keys.len()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     v.push(format!("send a test email to {}", c.mail.to.join(", ")));
     v.push("show a recovery code once (for removing pahara if email stops working)".into());
     let live = match c.response.live {
@@ -389,6 +403,7 @@ fn settings(a: &Answers) -> Result<Plan> {
             .timezone
             .clone()
             .unwrap_or_else(|| ask("time zone (e.g. Asia/Dhaka)", &tz0, a.yes));
+        owners(a, &mut cfg)?;
         println!("== When pahara sees a near-certain break-in");
         if a.live.is_none() && !a.yes {
             println!(
@@ -453,6 +468,59 @@ fn settings(a: &Answers) -> Result<Plan> {
 /// Isolation needs a way back in: connected Tailscale or SSH from listed addresses. Ask until there
 /// is one, or let the user pick lockdown or email instead. `--yes` and `--isolate-allow` don't ask;
 /// preflight catches a missing way in.
+/// The people who work on this machine, with their current SSH keys.
+fn owners(a: &Answers, cfg: &mut Config) -> Result<()> {
+    let me = std::env::var("SUDO_USER")
+        .ok()
+        .filter(|u| !u.is_empty() && u != "root")
+        .unwrap_or_default();
+    if a.owner.is_none() && !a.yes {
+        println!("== Who works on this machine");
+        println!(
+            "  Their logins are known by SSH key, not by address (many people can share one IPv4 address)."
+        );
+    }
+    let names = a.owner.clone().unwrap_or_else(|| {
+        ask(
+            "owner accounts (comma-separated; empty for none)",
+            &me,
+            a.yes,
+        )
+    });
+    for u in names
+        .split([',', ' '])
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        let found = crate::owners::keys_of(u)?;
+        // an account's authorized_keys can hold other people's keys: let them pick
+        let mut keys: Vec<String> = found.iter().map(|k| k.0.clone()).collect();
+        if !a.yes && found.len() > 1 {
+            println!("  {u}'s authorized_keys:");
+            for (i, (k, c)) in found.iter().enumerate() {
+                println!("    {}) {c} ({k})", i + 1);
+            }
+            let pick = ask(
+                &format!("which are {u}'s own? (all, or numbers like 1,3)"),
+                "all",
+                false,
+            );
+            if pick.trim() != "all" {
+                keys = pick
+                    .split([',', ' '])
+                    .filter_map(|n| n.trim().parse::<usize>().ok())
+                    .filter_map(|n| found.get(n.wrapping_sub(1)).map(|k| k.0.clone()))
+                    .collect();
+            }
+        }
+        if keys.is_empty() {
+            println!("  {u}: no SSH keys; only local logins count as theirs");
+        }
+        crate::owners::add_exact(cfg, u, &keys, "")?;
+    }
+    Ok(())
+}
+
 fn way_back_in(a: &Answers, cfg: &mut Config) {
     let ts_installed = has("tailscale");
     let ts_up = ts_installed

@@ -35,6 +35,29 @@ enum DecoyAction {
 }
 
 #[derive(Subcommand)]
+enum OwnerAction {
+    /// Show the owners and their keys.
+    List,
+    /// Add an owner, or keys to one (default: the account's current authorized_keys).
+    Add {
+        user: String,
+        /// Key fingerprint (SHA256:..., from ssh-keygen -lf); repeat for more.
+        #[arg(long = "key")]
+        keys: Vec<String>,
+        /// Tailscale login (name@example.com).
+        #[arg(long, default_value = "")]
+        tailscale: String,
+    },
+    /// Remove an owner, or only some of their keys.
+    Remove {
+        user: String,
+        /// Only this key (repeat for more).
+        #[arg(long = "key")]
+        keys: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum DecoyFileAction {
     /// Create from stdin, backdated this many days.
     Make {
@@ -213,6 +236,9 @@ enum Command {
         /// Addresses/ranges allowed to SSH in during isolation (comma-separated).
         #[arg(long)]
         isolate_allow: Option<String>,
+        /// Owner accounts (comma-separated); their current SSH keys are registered.
+        #[arg(long)]
+        owner: Option<String>,
         #[arg(long)]
         heartbeat: Option<String>,
         #[arg(long)]
@@ -254,6 +280,11 @@ enum Command {
         state: PathBuf,
     },
 
+    /// The people who work on this machine, known by SSH key (not by address).
+    Owners {
+        #[command(subcommand)]
+        action: OwnerAction,
+    },
     /// Decoy files: fake secrets that raise an alarm when opened.
     Decoys {
         #[command(subcommand)]
@@ -588,6 +619,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             timezone,
             live,
             isolate_allow,
+            owner,
             heartbeat,
             remote_syslog,
             no_commands,
@@ -613,6 +645,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     timezone,
                     live,
                     isolate_allow,
+                    owner,
                     heartbeat,
                     remote_syslog,
                     no_commands,
@@ -672,6 +705,38 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::from(1));
             }
             println!("{}", respond::release(&state)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Owners { action } => {
+            let mut c = Config::load(&cli.config)?;
+            match action {
+                OwnerAction::List => print!("{}", pahara::owners::list(&c)),
+                OwnerAction::Add {
+                    user,
+                    keys,
+                    tailscale,
+                } => {
+                    for l in pahara::owners::add(&mut c, &user, &keys, &tailscale)? {
+                        println!("{l}");
+                    }
+                    if keys.is_empty() {
+                        println!(
+                            "All of the account's keys are now {user}'s. One that isn't: sudo pahara owners remove {user} --key SHA256:..."
+                        );
+                    }
+                    pahara::owners::save(&cli.config, &c)?;
+                    println!("{user} is an owner; the watch now uses it.");
+                }
+                OwnerAction::Remove { user, keys } => {
+                    pahara::owners::remove(&mut c, &user, &keys)?;
+                    pahara::owners::save(&cli.config, &c)?;
+                    if keys.is_empty() {
+                        println!("{user} is no longer an owner.");
+                    } else {
+                        println!("{} key(s) removed from {user}.", keys.len());
+                    }
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Decoys { action, state } => {

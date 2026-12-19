@@ -33,6 +33,38 @@ pub struct Config {
     pub ntfy: Ntfy,
     /// HTTPS endpoint (own, Slack or Discord); signed when a secret is set.
     pub webhook: Webhook,
+    /// The people who work on this machine (`[[owner]]`). Empty: logins are learned as they come.
+    #[serde(rename = "owner")]
+    pub owners: Vec<Owner>,
+}
+
+/// A person who works on this machine. Trusted by identity (key, Tailscale login), never by address:
+/// many people can share one IPv4 address.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Owner {
+    /// Login account.
+    pub user: String,
+    /// Their SSH key fingerprints (`SHA256:...`, as `ssh-keygen -lf` prints them).
+    pub keys: Vec<String>,
+    /// Their Tailscale login (`name@example.com`); empty: none.
+    pub tailscale: String,
+}
+
+impl Config {
+    /// The owner whose key this is.
+    pub fn owner_of_key(&self, fingerprint: &str) -> Option<&Owner> {
+        if fingerprint.is_empty() {
+            return None;
+        }
+        self.owners
+            .iter()
+            .find(|o| o.keys.iter().any(|k| k == fingerprint))
+    }
+
+    pub fn is_owner_account(&self, user: &str) -> bool {
+        self.owners.iter().any(|o| o.user == user)
+    }
 }
 
 /// How much a push channel gets. `summary`: machine, kind and count only. `full`: the whole email
@@ -763,6 +795,36 @@ impl Config {
             .is_some_and(|c| c.is_empty())
         {
             p.push("backups.check_command: the first item is the program".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for o in &self.owners {
+            let name_ok = !o.user.is_empty()
+                && o.user.len() <= 32
+                && o.user
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+            if !name_ok {
+                p.push(format!("owner.user: '{}' is not an account name", o.user));
+            }
+            if !seen.insert(o.user.as_str()) {
+                p.push(format!("owner.user: '{}' is listed twice", o.user));
+            }
+            for k in &o.keys {
+                let body = k.strip_prefix("SHA256:").unwrap_or("");
+                if body.len() != 43
+                    || !body
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+                {
+                    p.push(format!("owner.keys ({}): '{k}' is not a key fingerprint (SHA256:..., from ssh-keygen -lf)", o.user));
+                }
+            }
+            if !o.tailscale.is_empty() && !o.tailscale.contains('@') {
+                p.push(format!(
+                    "owner.tailscale ({}): use the Tailscale login, like name@example.com",
+                    o.user
+                ));
+            }
         }
         p
     }

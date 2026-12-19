@@ -523,7 +523,7 @@ impl Analyzer {
                 if !fingerprint.is_empty() && !self.saved.ssh_keys.contains(&fingerprint) {
                     new.push("new key");
                     if self.saved.ssh_keys.len() < 4096 {
-                        self.saved.ssh_keys.insert(fingerprint);
+                        self.saved.ssh_keys.insert(fingerprint.clone());
                     }
                 }
                 self.save();
@@ -533,6 +533,37 @@ impl Analyzer {
                 } else {
                     format!("{user} from {ip} with {name}")
                 };
+                // with owners set, a key on an owner's account must be one of the owners' keys; the
+                // address proves nothing (shared IPv4), so a known key from a new address is a note
+                let by_key = method.starts_with("publickey");
+                if !self.cfg.owners.is_empty() && by_key && user != "root" {
+                    if let Some(o) = self.cfg.owner_of_key(&fingerprint) {
+                        let text = format!(
+                            "{text} ({}'s key{})",
+                            o.user,
+                            if new.contains(&"new address") {
+                                ", new address"
+                            } else {
+                                ""
+                            }
+                        );
+                        if self.cfg.alerts.known_login_alert {
+                            self.tiers.alert("login", &format!("login: {text}"));
+                        } else {
+                            self.tiers.note("login", &text);
+                        }
+                        return;
+                    }
+                    if self.cfg.is_owner_account(&user) {
+                        self.tiers.alert(
+                            "login",
+                            &format!(
+                                "UNKNOWN KEY on an owner's account: {text} (not in [[owner]] keys)"
+                            ),
+                        );
+                        return;
+                    }
+                }
                 if !new.is_empty() || !method.starts_with("publickey") || user == "root" {
                     let mut why = new.join(", ");
                     if !method.starts_with("publickey") {
@@ -1258,6 +1289,80 @@ fn private(ip: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn analyzer_in(dir: &std::path::Path, cfg: Config) -> Analyzer {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        Analyzer::new(
+            cfg,
+            None,
+            &Opts {
+                socket: dir.join("sock"),
+                state: dir.to_path_buf(),
+                decoys: dir.join("decoys"),
+                outbox: Some(dir.join("out")),
+                responder: dir.join("responder"),
+                config_warning: None,
+            },
+        )
+    }
+
+    #[test]
+    fn owners_are_known_by_key_not_by_address() {
+        let dir = std::env::temp_dir().join(format!("pahara-owners-{}", std::process::id()));
+        let mine = format!("SHA256:{}", "a".repeat(43));
+        let theirs = format!("SHA256:{}", "b".repeat(43));
+        let cfg = Config {
+            owners: vec![crate::config::Owner {
+                user: "hash".into(),
+                keys: vec![mine.clone()],
+                tailscale: String::new(),
+            }],
+            ..Default::default()
+        };
+        let mut a = analyzer_in(&dir, cfg);
+        let login = |user: &str, ip: &str, fp: &str, method: &str| Find::Login {
+            user: user.into(),
+            ip: ip.into(),
+            port: 1,
+            method: method.into(),
+            fingerprint: fp.into(),
+        };
+        // an owner's key from an address never seen (shared IPv4): a note
+        a.act(login("hash", "203.0.113.7", &mine, "publickey"));
+        // someone else's key in the owner's account: urgent, every time
+        a.act(login("hash", "203.0.113.7", &theirs, "publickey"));
+        // a password still alerts; another account keeps the learned behaviour
+        a.act(login("hash", "203.0.113.7", "", "password"));
+        a.act(login("deploy", "198.51.100.2", &theirs, "publickey"));
+        let log = std::fs::read_to_string(dir.join("events.log")).unwrap();
+        let alerts: Vec<&str> = log.lines().filter(|l| l.contains("ALERT")).collect();
+        assert!(
+            log.lines()
+                .any(|l| !l.contains("ALERT") && l.contains("hash's key, new address")),
+            "{log}"
+        );
+        assert!(
+            alerts
+                .iter()
+                .any(|l| l.contains("UNKNOWN KEY on an owner's account")),
+            "{log}"
+        );
+        assert!(
+            alerts
+                .iter()
+                .any(|l| l.contains("NEW LOGIN") && l.contains("password")),
+            "{log}"
+        );
+        assert!(
+            alerts
+                .iter()
+                .any(|l| l.contains("deploy from 198.51.100.2")),
+            "{log}"
+        );
+        assert_eq!(alerts.len(), 3, "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_second_uid_0_account_does_not_rename_root() {

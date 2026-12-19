@@ -132,6 +132,16 @@ pub fn report(cfg: Option<&Config>, state: &Path) -> String {
             Live::Lockdown => format!("lock down: {}", crate::setup::lockdown_summary(c)),
             Live::Email => "email only".into(),
         };
+        let owners = if c.owners.is_empty() {
+            "none set (logins are learned; sudo pahara owners add USER)".to_string()
+        } else {
+            c.owners
+                .iter()
+                .map(|w| format!("{} ({} keys)", w.user, w.keys.len()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        line(&mut o, "owners", owners);
         line(&mut o, "on break-in sign", live);
         let crit = match c.response.on_critical {
             OnCritical::Lockdown => format!("lock down: {}", crate::setup::lockdown_summary(c)),

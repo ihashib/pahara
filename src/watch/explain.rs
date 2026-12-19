@@ -143,6 +143,14 @@ fn explain_host(cat: &str, text: &str) -> Plain {
     match cat {
         "attack" | "command" => command(t),
         "decoy" => decoy(t),
+        "login" if t.starts_with("UNKNOWN KEY") => p(
+            "login-unknown-key",
+            1,
+            "Login with a key that isn't an owner's",
+            format!("Someone logged in to an owner's account with an SSH key that is not in the owners list: {}.", short(t.split_once(": ").map_or(t, |x| x.1), 160)),
+            "Either a new key of yours that isn't registered yet, or someone else's key in that account's authorized_keys.",
+            "Yours: sudo pahara owners add USER (registers the account's current keys). Not yours: remove the key from ~/.ssh/authorized_keys and change passwords.",
+        ),
         "login" if t.starts_with("NEW LOGIN") => p(
             "login-new",
             2,
