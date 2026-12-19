@@ -14,6 +14,8 @@ quieter but break-in signs are not.
 - Email alerts: urgent ones right away, the rest in a daily digest, plus the audit result.
 - Automatic response on signs only an intruder with root leaves: network isolation (your SSH
   and Tailscale access stay up), evidence collection, an immediate email.
+- AI agents (Claude Code, Codex, Gemini CLI...) under zero trust: they work freely in their
+  folder, and are frozen if they reach for credentials, startup files, root or pahara.
 - Temporary bans for password guessers and scanners, never for your own addresses.
 - `pahara harden` for new machines: firewall, key-only SSH, fail2ban, automatic updates, with
   an automatic rollback if you lose access.

@@ -196,7 +196,8 @@ pub fn alert_id(cat: &str, text: &str) -> String {
     sys::sha256_hex(format!("{cat}\0{text}").as_bytes())[..8].to_string()
 }
 
-pub const CATEGORIES: [&str; 17] = [
+pub const CATEGORIES: [&str; 18] = [
+    "agent",
     "login",
     "sudo",
     "account",
@@ -217,8 +218,8 @@ pub const CATEGORIES: [&str; 17] = [
 ];
 
 /// Never moved to the digest regardless of count.
-const ALWAYS: [&str; 7] = [
-    "decoy", "login", "account", "change", "kernel", "system", "attack",
+const ALWAYS: [&str; 8] = [
+    "agent", "decoy", "login", "account", "change", "kernel", "system", "attack",
 ];
 /// Max alerts queued for email; older ones overflow to the digest.
 const MAX_QUEUE: usize = 1000;

@@ -37,6 +37,18 @@ pub enum Find {
         fingerprint: String,
     },
 
+    /// A command an AI agent ran: logged, and acted on when `verdict` says so.
+    Agent {
+        tool: String,
+        /// The agent's own process (0: known only by its environment marker).
+        agent_pid: u32,
+        pid: Option<u32>,
+        text: String,
+        verdict: Option<super::agents::Verdict>,
+        /// Command-text guesses (as for anyone else): noted, not emailed.
+        guesses: bool,
+    },
+
     /// First step of a two-step SSH login: the key, to name the login that follows.
     Partial {
         ip: String,
@@ -642,7 +654,7 @@ static ARG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\ba(\d+)(?:\[\d+\])?=("[^"]*"|\S+)"#).unwrap());
 static KV: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"\b(auid|uid|euid|exe|cwd|pid|parent|key|comm|success|tty|pahara_ctr)=("[^"]*"|\S+)"#,
+        r#"\b(auid|uid|euid|exe|cwd|pid|parent|key|comm|success|tty|ses|pahara_ctr|pahara_agent_pid|pahara_agent_cwd|pahara_agent)=("[^"]*"|\S+)"#,
     )
     .unwrap()
 });
@@ -690,6 +702,15 @@ pub struct ExecWatch {
     pub users: BTreeMap<u32, String>,
     /// container short id -> name, from Docker events
     pub containers: BTreeMap<String, String>,
+    /// Every home folder (an agent started in one gets a narrowed workspace).
+    pub homes: Vec<String>,
+    /// Owner accounts, and whether this is a workstation (owners' own terminal work is quieter).
+    pub owners: Vec<String>,
+    pub workstation: bool,
+    /// Audit sessions from logins that weren't an owner's key: never quieter.
+    pub untrusted_ses: std::collections::BTreeSet<String>,
+    /// Accounts that only run agents -> their home (the workspace).
+    pub agent_users: BTreeMap<String, String>,
 }
 
 impl ExecWatch {
@@ -740,11 +761,15 @@ impl ExecWatch {
                     "tty" => "tty",
                     "parent" => "parent",
                     "pahara_ctr" => "container",
+                    "ses" => "ses",
+                    "pahara_agent" => "agent",
+                    "pahara_agent_pid" => "agent_pid",
+                    "pahara_agent_cwd" => "agent_cwd",
                     _ => "success",
                 };
                 // auditd hex-encodes text fields with spaces or odd characters; numbers stay
                 // numbers
-                let v = if matches!(k, "cwd" | "exe" | "comm") {
+                let v = if matches!(k, "cwd" | "exe" | "comm" | "agent_cwd") {
                     decode(&c[2])
                 } else {
                     c[2].trim_matches('"').to_string()
@@ -783,8 +808,31 @@ impl ExecWatch {
             ),
         };
         let in_container = ev.get("container").is_some_and(|c| !c.is_empty());
-        let who = format!("{who}{}", self.inside(ev.get("container")));
+        // an agent account's every command is an agent's, wherever it runs
+        let account_home = self.agent_users.get(&self.name(ev.get("uid"))).cloned();
+        let agent = ev
+            .get("agent")
+            .filter(|a| !a.is_empty())
+            .cloned()
+            .or_else(|| {
+                account_home
+                    .as_ref()
+                    .map(|_| format!("account {}", self.name(ev.get("uid"))))
+            });
+        let agent_pid: u32 = ev
+            .get("agent_pid")
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(0);
+        let who = format!(
+            "{who}{}{}",
+            self.inside(ev.get("container")),
+            agent
+                .as_ref()
+                .map(|t| format!(", agent {t}"))
+                .unwrap_or_default()
+        );
         let exe = ev.get("exe").cloned().unwrap_or_default();
+        let cwd = ev.get("cwd").cloned().unwrap_or_else(|| "?".into());
         if let Some(path) = self.decoys.get(key) {
             // respond only on root-level proof: a decoy is root-only, so a successful read needs
             // root, and a tty means a live session rather than a job
@@ -803,6 +851,24 @@ impl ExecWatch {
                         "someone tried to open a decoy file: {path} by {exe}, user {who}, tty {tty}; refused by permissions"
                     ),
                 )];
+            }
+            // an agent opening a decoy: a search that sweeps folders gets an alert, a targeted
+            // read stops it
+            if let Some(tool) = agent {
+                use super::agents::Verdict;
+                let verdict = if walks_folders(&exe) {
+                    Verdict::Alert(format!("a search opened a decoy file ({path})"))
+                } else {
+                    Verdict::Freeze(format!("opened a decoy file ({path})"))
+                };
+                return vec![Find::Agent {
+                    tool,
+                    agent_pid,
+                    pid,
+                    text: format!("{who} in {cwd}: {exe} opened {path}"),
+                    verdict: Some(verdict),
+                    guesses: false,
+                }];
             }
             if owner != 0 && reader == Some(owner) {
                 return vec![alert(
@@ -941,16 +1007,77 @@ impl ExecWatch {
         if by_service && why.iter().any(|w| w == "wiping logs") && ROTATED_LOG.is_match(&cmd) {
             why.retain(|w| w != "wiping logs");
         }
+        why.dedup();
+        if let Some(tool) = agent
+            && !high
+        {
+            use super::agents::{Verdict, Workspace, judge};
+            let start = ev
+                .get("agent_cwd")
+                .filter(|c| !c.is_empty())
+                .unwrap_or(&cwd);
+            let ws = match &account_home {
+                Some(home) => Workspace {
+                    root: home.clone(),
+                    broad: false,
+                    homes: self.homes.clone(),
+                },
+                None => Workspace::new(start, &self.homes),
+            };
+            let verdict = judge(&exe, &args, &cwd, &ws, self.self_exe.as_deref()).or_else(|| {
+                why.iter()
+                    .find(|w| {
+                        [
+                            "reverse shell",
+                            "turning off a defence",
+                            "new admin account",
+                        ]
+                        .contains(&w.as_str())
+                    })
+                    .map(|w| Verdict::Freeze(w.clone()))
+            });
+            let guessed = if why.is_empty() {
+                String::new()
+            } else {
+                format!("   [{}]", why.join(", "))
+            };
+            return vec![Find::Agent {
+                tool,
+                agent_pid,
+                pid,
+                text: format!(
+                    "{who} in {cwd}: {}{guessed}",
+                    cmd.chars().take(300).collect::<String>()
+                ),
+                verdict,
+                guesses: !why.is_empty(),
+            }];
+        }
         if why.is_empty() {
             return vec![];
         }
-        why.dedup();
-        let cwd = ev.get("cwd").cloned().unwrap_or_else(|| "?".into());
         let text = format!(
             "{who} in {cwd}: {}   [{}]",
             cmd.chars().take(400).collect::<String>(),
             why.join(", ")
         );
+        // a workstation owner at their own terminal, in a session from a trusted login: guesses
+        // about their commands go to the digest
+        let tty = ev.get("tty").map(String::as_str).unwrap_or("(none)");
+        let owner_at_terminal = self.workstation
+            && !in_container
+            && !tty.is_empty()
+            && tty != "(none)"
+            && self.owners.contains(&self.name(ev.get("auid")))
+            && !ev
+                .get("ses")
+                .is_some_and(|s| self.untrusted_ses.contains(s));
+        if owner_at_terminal && !high {
+            return vec![note(
+                "command",
+                format!("(owner at their terminal) SUSPICIOUS COMMAND: {text}"),
+            )];
+        }
         if high {
             vec![Find::High {
                 kind: "command",
@@ -996,6 +1123,111 @@ mod tests {
 
     fn alerted(f: &[Find]) -> bool {
         f.iter().any(|x| matches!(x, Find::Alert { .. }))
+    }
+
+    #[test]
+    fn agents_and_owners_at_their_terminal() {
+        use super::super::agents::Verdict;
+        let mut w = ExecWatch {
+            homes: vec!["/home/hash".into(), "/root".into()],
+            owners: vec!["hash".into()],
+            workstation: true,
+            ..Default::default()
+        };
+        w.users.insert(1000, "hash".into());
+        let ws = hex("/home/hash/personal/pahara");
+        let agent = format!(
+            "pid=70 ppid=69 auid=4294967295 uid=1000 euid=1000 ses=4294967295 tty=(none) exe=\"/usr/bin/cat\" pahara_agent=claude pahara_agent_pid=60 pahara_agent_cwd={ws}"
+        );
+        let verdict = |f: &[Find]| match f {
+            [Find::Agent { verdict, .. }] => verdict.clone(),
+            _ => panic!("{f:?}"),
+        };
+        // reaching for a key: frozen
+        let f = exec(
+            &mut w,
+            1,
+            &agent,
+            "argc=2 a0=\"cat\" a1=\"/home/hash/.ssh/id_ed25519\"",
+        );
+        assert!(matches!(verdict(&f), Some(Verdict::Freeze(_))), "{f:?}");
+        // ordinary work: logged only
+        let f = exec(
+            &mut w,
+            2,
+            &agent.replace("/usr/bin/cat", "/usr/bin/cargo"),
+            "argc=2 a0=\"cargo\" a1=\"test\"",
+        );
+        assert_eq!(verdict(&f), None, "{f:?}");
+        // a guess that alerts for anyone else is only noted for an agent
+        let f = exec(
+            &mut w,
+            3,
+            &agent.replace("/usr/bin/cat", "/usr/bin/bash"),
+            &format!(
+                "argc=3 a0=\"bash\" a1=\"-c\" a2={}",
+                hex("rm /var/log/app/old.log")
+            ),
+        );
+        assert!(
+            matches!(
+                &f[..],
+                [Find::Agent {
+                    verdict: None,
+                    guesses: true,
+                    ..
+                }]
+            ),
+            "{f:?}"
+        );
+        // a decoy: a search gets an alert, a read stops it
+        w.decoys
+            .insert("pahara-decoy-1".into(), "/home/hash/.aws/backup.csv".into());
+        w.decoy_owner.insert("pahara-decoy-1".into(), 1000);
+        let decoy = agent.replace("exe=", "key=\"pahara-decoy-1\" exe=");
+        assert!(matches!(
+            verdict(&exec(&mut w, 4, &decoy, "")),
+            Some(Verdict::Freeze(_))
+        ));
+        let f = exec(
+            &mut w,
+            5,
+            &decoy.replace("/usr/bin/cat", "/usr/bin/grep"),
+            "",
+        );
+        assert!(matches!(verdict(&f), Some(Verdict::Alert(_))), "{f:?}");
+        // the owner at their terminal on a workstation: a guess goes to the digest...
+        let owner = "pid=80 auid=1000 uid=1000 euid=1000 ses=7 tty=pts1 exe=\"/usr/bin/rm\"";
+        let args = "argc=2 a0=\"rm\" a1=\"/var/log/app/old.log\"";
+        assert!(matches!(
+            &exec(&mut w, 6, owner, args)[..],
+            [Find::Note { .. }]
+        ));
+        // ...unless the session came from a login that wasn't an owner's key
+        w.untrusted_ses.insert("7".into());
+        assert!(alerted(&exec(&mut w, 7, owner, args)));
+        // and never on a server
+        w.untrusted_ses.clear();
+        w.workstation = false;
+        assert!(alerted(&exec(&mut w, 8, owner, args)));
+        // an agent account: everything it runs is an agent's, untagged or not
+        w.users.insert(1001, "agent".into());
+        w.agent_users.insert("agent".into(), "/home/agent".into());
+        let acct = "pid=90 auid=1001 uid=1001 euid=1001 ses=9 tty=pts2 exe=\"/usr/bin/cat\"";
+        let f = exec(
+            &mut w,
+            9,
+            acct,
+            "argc=2 a0=\"cat\" a1=\"/home/hash/.ssh/id_ed25519\"",
+        );
+        assert!(matches!(verdict(&f), Some(Verdict::Freeze(_))), "{f:?}");
+        let f = exec(
+            &mut w,
+            10,
+            &acct.replace("/usr/bin/cat", "/usr/bin/rm"),
+            "argc=2 a0=\"rm\" a1=\"/home/agent/.cache/x\"",
+        );
+        assert_eq!(verdict(&f), None, "{f:?}");
     }
 
     #[test]

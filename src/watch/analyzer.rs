@@ -46,6 +46,9 @@ struct Saved {
     /// is a break-in sign; an existing one is left to the audit.
     #[serde(default)]
     root_accounts: Option<BTreeSet<String>>,
+    /// Audit sessions from remote logins that weren't an owner's key.
+    #[serde(default)]
+    untrusted_ses: BTreeSet<String>,
 }
 
 /// Store the current uid-0 accounts and return the ones not seen before (none on the first call).
@@ -103,6 +106,10 @@ impl Window {
 }
 
 struct Analyzer {
+    /// Owner-key logins of the last minute (account, address), and remote audit sessions waiting
+    /// for one (account, address, session): either can arrive first.
+    owner_logins: Vec<(String, String, Instant)>,
+    pending_ses: Vec<(String, String, String, Instant)>,
     cfg: Config,
     dir: PathBuf,
     tiers: Tiers,
@@ -343,8 +350,19 @@ impl Analyzer {
             .ok()
             .map(|p| p.display().to_string());
         exec.users = users();
+        exec.homes = homes();
+        exec.owners = cfg.owners.iter().map(|o| o.user.clone()).collect();
+        exec.workstation = cfg.workstation();
+        exec.agent_users = sys::login_users()
+            .into_iter()
+            .filter(|u| cfg.agents.users.contains(&u.0))
+            .map(|u| (u.0, u.2))
+            .collect();
         let protected = watch_protected(&cfg);
+        exec.untrusted_ses = saved.untrusted_ses.clone();
         Self {
+            owner_logins: vec![],
+            pending_ses: vec![],
             protected,
             dropped: 0,
             saved_warning,
@@ -404,6 +422,10 @@ impl Analyzer {
             Msg::Kernel { line } => detect::journal_fields(&line)
                 .map(|(_, msg)| detect::kernel(&msg, &mut self.usb, self.cfg.usb.alerts))
                 .unwrap_or_default(),
+            Msg::Audit { line } if line.starts_with("type=USER_LOGIN") => {
+                self.user_login(&line);
+                vec![]
+            }
             Msg::Audit { line } => self.exec.feed(&line),
             Msg::Package { line } => detect::package(&line),
             Msg::Docker { line } => {
@@ -453,6 +475,14 @@ impl Analyzer {
                 exe,
                 text,
             } => self.respond(kind, pid, parent, &exe, &text),
+            Find::Agent {
+                tool,
+                agent_pid,
+                pid,
+                text,
+                verdict,
+                guesses,
+            } => self.agent(&tool, agent_pid, pid, &text, verdict, guesses),
             Find::SshFail { ip } => {
                 self.ssh_fails += 1;
                 // with fail2ban running, SSH guessing is left to it
@@ -537,10 +567,10 @@ impl Analyzer {
                 // address proves nothing (shared IPv4), so a known key from a new address is a note
                 let by_key = method.starts_with("publickey");
                 if !self.cfg.owners.is_empty() && by_key && user != "root" {
-                    if let Some(o) = self.cfg.owner_of_key(&fingerprint) {
+                    if let Some(o) = self.cfg.owner_of_key(&fingerprint).map(|o| o.user.clone()) {
+                        self.owner_login(&user, &ip);
                         let text = format!(
-                            "{text} ({}'s key{})",
-                            o.user,
+                            "{text} ({o}'s key{})",
                             if new.contains(&"new address") {
                                 ", new address"
                             } else {
@@ -602,6 +632,7 @@ impl Analyzer {
         }
         if path == "/etc/passwd" {
             self.exec.users = users();
+            self.exec.homes = homes();
             let new = new_roots(
                 &mut self.saved.root_accounts,
                 sys::second_roots(&sys::read("/etc/passwd").unwrap_or_default()),
@@ -950,6 +981,127 @@ impl Analyzer {
         out
     }
 
+    // ---------- sessions ----------
+
+    /// An owner's key logged in: its audit session (if already seen) is trusted.
+    fn owner_login(&mut self, user: &str, ip: &str) {
+        let minute = Duration::from_secs(60);
+        self.owner_logins.retain(|(_, _, t)| t.elapsed() < minute);
+        self.owner_logins
+            .push((user.to_string(), ip.to_string(), Instant::now()));
+        let (trusted, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_ses)
+            .into_iter()
+            .filter(|p| p.3.elapsed() < minute)
+            .partition(|p| p.0 == user && p.1 == ip);
+        self.pending_ses = rest;
+        for (_, _, ses, _) in trusted {
+            self.exec.untrusted_ses.remove(&ses);
+            self.saved.untrusted_ses.remove(&ses);
+        }
+        self.save();
+    }
+
+    /// An audit login record. A remote session is untrusted unless an owner's key logged in from
+    /// the same account and address within a minute.
+    fn user_login(&mut self, line: &str) {
+        let field = |k: &str| {
+            line.split_whitespace()
+                .find_map(|w| w.strip_prefix(k))
+                .map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string())
+        };
+        if field("res=").as_deref() != Some("success") {
+            return;
+        }
+        let (Some(ses), Some(acct), Some(addr)) = (field("ses="), field("acct="), field("addr="))
+        else {
+            return;
+        };
+        let addr = addr
+            .parse::<std::net::IpAddr>()
+            .map(|a| a.to_canonical().to_string())
+            .unwrap_or(addr);
+        if ses == "4294967295" || ["?", "", "127.0.0.1", "::1"].contains(&addr.as_str()) {
+            return;
+        }
+        let minute = Duration::from_secs(60);
+        self.owner_logins.retain(|(_, _, t)| t.elapsed() < minute);
+        if self
+            .owner_logins
+            .iter()
+            .any(|(u, ip, _)| *u == acct && *ip == addr)
+        {
+            return;
+        }
+        self.exec.untrusted_ses.insert(ses.clone());
+        if self.saved.untrusted_ses.len() >= 1000 {
+            self.saved.untrusted_ses.pop_first();
+        }
+        self.saved.untrusted_ses.insert(ses.clone());
+        self.pending_ses.retain(|p| p.3.elapsed() < minute);
+        self.pending_ses.push((acct, addr, ses, Instant::now()));
+        self.save();
+    }
+
+    // ---------- agents ----------
+
+    /// Log an agent's command; stop it or alert when its verdict says so.
+    fn agent(
+        &mut self,
+        tool: &str,
+        agent_pid: u32,
+        pid: Option<u32>,
+        text: &str,
+        verdict: Option<super::agents::Verdict>,
+        guesses: bool,
+    ) {
+        use super::agents::Verdict;
+        let p = self.dir.join("agents.log");
+        if std::fs::metadata(&p).is_ok_and(|m| m.len() > 10 << 20) {
+            let _ = std::fs::rename(&p, self.dir.join("agents.log.1"));
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&p)
+        {
+            use std::io::Write;
+            let _ = writeln!(
+                f,
+                "{}  {tool}[{agent_pid}]  {}",
+                jiff::Zoned::now().strftime("%F %T%:z"),
+                text.replace('\n', " ")
+            );
+        }
+        match verdict {
+            Some(Verdict::Freeze(why)) => {
+                let r = if self.cfg.agents.freeze {
+                    crate::respond::ask(
+                        &self.responder,
+                        &crate::respond::Request::Freeze { agent_pid, pid },
+                    )
+                } else {
+                    crate::respond::Reply {
+                        ok: false,
+                        text: "freezing is off (agents.freeze)".into(),
+                    }
+                };
+                let head = if r.ok { "AGENT STOPPED" } else { "AGENT" };
+                let done = if r.ok {
+                    r.text
+                } else {
+                    format!("not stopped: {}", r.text)
+                };
+                self.tiers
+                    .alert("agent", &format!("{head} ({why}): {text} -> {done}"));
+            }
+            Some(Verdict::Alert(why)) => {
+                self.tiers.alert("agent", &format!("AGENT ({why}): {text}"))
+            }
+            None if guesses => self.tiers.note("agent", text),
+            None => {}
+        }
+    }
+
     // ---------- responses ----------
 
     /// Break-in sign: isolate (kills nothing, evidence stays), or save evidence then lock down;
@@ -1271,6 +1423,19 @@ impl Analyzer {
 
 // ---------- helpers ----------
 
+/// Home folders of the login accounts and root.
+fn homes() -> Vec<String> {
+    let mut h: Vec<String> = sys::login_users()
+        .into_iter()
+        .map(|u| u.2)
+        .filter(|h| h.starts_with('/') && h != "/")
+        .collect();
+    h.push("/root".into());
+    h.sort();
+    h.dedup();
+    h
+}
+
 fn users() -> BTreeMap<u32, String> {
     users_from(&sys::read("/etc/passwd").unwrap_or_default())
 }
@@ -1379,6 +1544,63 @@ mod tests {
             "{log}"
         );
         assert_eq!(alerts.len(), 3, "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_is_trusted_only_after_an_owners_key() {
+        let dir = std::env::temp_dir().join(format!("pahara-ses-{}", std::process::id()));
+        let mine = format!("SHA256:{}", "a".repeat(43));
+        let cfg = Config {
+            owners: vec![crate::config::Owner {
+                user: "hash".into(),
+                keys: vec![mine.clone()],
+                tailscale: String::new(),
+            }],
+            ..Default::default()
+        };
+        let mut a = analyzer_in(&dir, cfg);
+        let rec = |ses: u32, addr: &str| {
+            format!(
+                "type=USER_LOGIN msg=audit(1.0:9): pid=5 uid=0 auid=1000 ses={ses} msg='op=login id=1000 exe=\"/usr/sbin/sshd\" hostname=? addr={addr} terminal=ssh res=success'"
+            )
+        };
+        let login = |fp: &str| Find::Login {
+            user: "hash".into(),
+            ip: "203.0.113.7".into(),
+            port: 1,
+            method: "publickey".into(),
+            fingerprint: fp.into(),
+        };
+        // audit record first, then the owner's key: trusted
+        a.user_login(&rec(11, "203.0.113.7").replace("op=login", "op=login acct=\"hash\""));
+        assert!(a.exec.untrusted_ses.contains("11"));
+        a.act(login(&mine));
+        assert!(!a.exec.untrusted_ses.contains("11"));
+        // owner's key first, then the record: trusted
+        a.user_login(&rec(12, "203.0.113.7").replace("op=login", "op=login acct=\"hash\""));
+        assert!(!a.exec.untrusted_ses.contains("12"));
+        // someone else's key: stays untrusted, and survives a restart
+        a.owner_logins.clear();
+        a.user_login(&rec(13, "203.0.113.7").replace("op=login", "op=login acct=\"hash\""));
+        a.act(login(&format!("SHA256:{}", "b".repeat(43))));
+        assert!(a.exec.untrusted_ses.contains("13"));
+        let b = Analyzer::new(
+            a.cfg.clone(),
+            None,
+            &Opts {
+                socket: dir.join("sock"),
+                state: dir.clone(),
+                decoys: dir.join("decoys"),
+                outbox: Some(dir.join("out")),
+                responder: dir.join("responder"),
+                config_warning: None,
+            },
+        );
+        assert!(b.exec.untrusted_ses.contains("13"));
+        // a local login is never marked
+        a.user_login(&rec(14, "?").replace("op=login", "op=login acct=\"hash\""));
+        assert!(!a.exec.untrusted_ses.contains("14"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

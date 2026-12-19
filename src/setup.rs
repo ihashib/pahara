@@ -37,6 +37,8 @@ pub struct Answers {
     pub owner: Option<String>,
     /// server or workstation.
     pub profile: Option<String>,
+    /// Create the `agent` account for running AI agents.
+    pub agent_user: bool,
     pub heartbeat: Option<String>,
     pub remote_syslog: Option<String>,
     pub no_commands: bool,
@@ -195,6 +197,11 @@ fn review(plan: &Plan, no_commands: bool) -> String {
         "take a baseline of this machine (a few minutes: keys, accounts, system files, ports)"
             .into(),
     );
+    for u in c.agents.users.iter().filter(|u| !account_exists(u)) {
+        v.push(format!(
+            "create the account '{u}' for running AI agents (no password, no sudo, its own home)"
+        ));
+    }
     if c.owners.is_empty() {
         v.push("no owners: SSH keys and addresses are learned as they log in".into());
     } else {
@@ -419,6 +426,7 @@ fn settings(a: &Answers) -> Result<Plan> {
             .clone()
             .unwrap_or_else(|| ask("time zone (e.g. Asia/Dhaka)", &tz0, a.yes));
         owners(a, &mut cfg)?;
+        agent_account(a, &mut cfg);
         println!("== When pahara sees a near-certain break-in");
         if a.live.is_none() && !a.yes {
             println!(
@@ -528,6 +536,36 @@ fn profile(a: &Answers) -> crate::config::Profile {
     match pick.trim() {
         "2" | "workstation" => Profile::Workstation,
         _ => Profile::Server,
+    }
+}
+
+pub const AGENT_USER: &str = "agent";
+
+fn account_exists(name: &str) -> bool {
+    sys::read("/etc/passwd")
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l.split(':').next() == Some(name))
+}
+
+/// Offer an account that only runs AI agents: they can't read the owners' keys and files at all.
+fn agent_account(a: &Answers, cfg: &mut Config) {
+    if !a.agent_user && !a.yes {
+        println!("== AI agents (Claude Code, Codex, Gemini CLI...)");
+        println!(
+            "  They are watched with zero trust. Run as their own account, they can't read your keys or files at all."
+        );
+    }
+    let make = a.agent_user
+        || (!a.yes
+            && ask(
+                &format!("create an '{AGENT_USER}' account for running agents? (y/n)"),
+                "n",
+                false,
+            )
+            .starts_with('y'));
+    if make && !cfg.agents.users.iter().any(|u| u == AGENT_USER) {
+        cfg.agents.users.push(AGENT_USER.into());
     }
 }
 
@@ -840,6 +878,8 @@ enum Step {
     Dir(PathBuf),
     /// The pahara user, created by setup.
     User,
+    /// An account for agents, created by setup (with its new, empty home).
+    Account(String),
     Decoys,
     /// (unit, was enabled, was running)
     Units(Vec<(String, bool, bool)>),
@@ -908,6 +948,14 @@ impl Undo {
                         "!! could not remove the pahara user (sudo userdel pahara)".into()
                     });
                 }
+                Step::Account(u) => {
+                    let ok = run("userdel", &["--remove", &u], secs(30)).ok;
+                    done.push(if ok {
+                        format!("removed the account {u}")
+                    } else {
+                        format!("!! could not remove the account {u} (sudo userdel -r {u})")
+                    });
+                }
                 Step::Decoys => {
                     if let Ok(gone) = crate::decoys::remove(Path::new(crate::audit::STATE_DIR)) {
                         done.push(format!("removed {} decoys", gone.len()));
@@ -942,6 +990,21 @@ impl Undo {
 fn apply(a: &Answers, plan: &Plan, no_commands: bool, undo: &mut Undo) -> Result<Option<String>> {
     let cfg = &plan.cfg;
     ensure_user_and_folders(undo)?;
+    for u in cfg.agents.users.iter().filter(|u| !account_exists(u)) {
+        if !run(
+            "useradd",
+            &["--create-home", "--user-group", "--shell", "/bin/bash", u],
+            secs(30),
+        )
+        .ok
+        {
+            bail!("could not create the account {u}");
+        }
+        undo.steps.push(Step::Account(u.clone()));
+        let _ = run("passwd", &["--lock", u], secs(10));
+        let _ = run("chmod", &["750", &format!("/home/{u}")], secs(10));
+        println!("account: {u} created for AI agents (sudo -iu {u}, then start the agent)");
+    }
     let state = PathBuf::from(crate::audit::STATE_DIR);
     for d in ["collector", "evidence"] {
         undo.dir(&state.join(d))?;

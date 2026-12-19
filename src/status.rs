@@ -161,6 +161,23 @@ pub fn report(cfg: Option<&Config>, state: &Path) -> String {
         line(&mut o, "on critical finding", crit);
     }
 
+    if let Some(c) = cfg
+        && c.agents.enabled
+    {
+        let running = crate::watch::agents::running(&c.agents.spec());
+        let frozen = crate::respond::frozen(state);
+        let mut v: Vec<String> = running
+            .iter()
+            .map(|a| format!("{} in {}", a.tool, a.cwd))
+            .collect();
+        if v.is_empty() {
+            v.push("none running".into());
+        }
+        if !frozen.is_empty() {
+            v.push(format!("{} FROZEN (sudo pahara agents)", frozen.len()));
+        }
+        line(&mut o, "AI agents", v.join("; "));
+    }
     o.push_str("\nAlerts\n");
     if let Some(c) = cfg {
         line(&mut o, "email to", c.mail.to.join(", "));
@@ -232,6 +249,95 @@ pub fn report(cfg: Option<&Config>, state: &Path) -> String {
         }
     }
     o
+}
+
+/// `pahara agents`: running and frozen agents and their recent commands.
+pub fn agents(cfg: &Config, state: &Path, n: usize) -> String {
+    let mut o = String::new();
+    if !cfg.agents.enabled {
+        o += "Agents are not watched (agents.enabled = false).\n";
+    }
+    let homes: Vec<String> = sys::login_users().into_iter().map(|u| u.2).collect();
+    let running = crate::watch::agents::running(&cfg.agents.spec());
+    let frozen = crate::respond::frozen(state);
+    o += "Running\n";
+    if running.is_empty() {
+        o += "  none\n";
+    }
+    for a in &running {
+        let ws = crate::watch::agents::Workspace::new(&a.cwd, &homes);
+        let stopped = frozen.iter().any(|f| f.agent_pid == a.pid);
+        line(
+            &mut o,
+            &format!("{} (pid {})", a.tool, a.pid),
+            format!(
+                "{}{}{}",
+                a.cwd,
+                if ws.broad {
+                    "  (a whole home or more: hidden folders and other homes are left out; start agents in a project folder)"
+                } else {
+                    ""
+                },
+                if stopped { "  FROZEN" } else { "" }
+            ),
+        );
+    }
+    if !frozen.is_empty() {
+        o += "\nFrozen (sudo pahara agents resume PID, or kill PID)\n";
+        for f in &frozen {
+            line(
+                &mut o,
+                &format!("{} (pid {})", f.tool, f.agent_pid),
+                format!("since {}, {} processes", f.at, f.pids.len()),
+            );
+        }
+    }
+    let log = sys::read_tail(&state.join("watch/agents.log"), 1 << 20).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    if !lines.is_empty() {
+        o += "\nRecent commands\n";
+        for l in &lines[lines.len().saturating_sub(n)..] {
+            o += &format!("  {l}\n");
+        }
+    }
+    o
+}
+
+/// Resume or kill frozen agents (all, or the one with this pid).
+pub fn release_agents(state: &Path, pid: Option<u32>, kill: bool) -> anyhow::Result<String> {
+    use rustix::process::Signal;
+    let mut list = crate::respond::frozen(state);
+    let (hit, keep): (Vec<_>, Vec<_>) = list
+        .drain(..)
+        .partition(|f| pid.is_none_or(|p| p == f.agent_pid));
+    if hit.is_empty() {
+        anyhow::bail!(
+            "no frozen agent{}",
+            pid.map(|p| format!(" with pid {p}")).unwrap_or_default()
+        );
+    }
+    let mut said = vec![];
+    for f in &hit {
+        let mut n = 0;
+        for p in &f.pids {
+            // a killed process must not be left stopped either
+            let ok = if kill {
+                crate::respond::signal(*p, Signal::KILL)
+            } else {
+                crate::respond::signal(*p, Signal::CONT)
+            };
+            n += usize::from(ok);
+        }
+        said.push(format!(
+            "{} {} (pid {}): {n} of {} processes",
+            if kill { "killed" } else { "resumed" },
+            f.tool,
+            f.agent_pid,
+            f.pids.len()
+        ));
+    }
+    crate::respond::save_frozen(state, &keep)?;
+    Ok(said.join("\n"))
 }
 
 #[cfg(test)]

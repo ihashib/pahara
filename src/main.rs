@@ -35,6 +35,20 @@ enum DecoyAction {
 }
 
 #[derive(Subcommand)]
+enum AgentAction {
+    /// Running and frozen agents, and their recent commands.
+    List {
+        /// Recent commands to show.
+        #[arg(short, default_value_t = 20)]
+        n: usize,
+    },
+    /// Let a frozen agent go on (all frozen agents, or the one with this pid).
+    Resume { pid: Option<u32> },
+    /// End a frozen agent and everything under it.
+    Kill { pid: Option<u32> },
+}
+
+#[derive(Subcommand)]
 enum OwnerAction {
     /// Show the owners and their keys.
     List,
@@ -244,6 +258,9 @@ enum Command {
         /// server or workstation (default: suggested from the machine).
         #[arg(long)]
         profile: Option<String>,
+        /// Create an `agent` account for running AI agents.
+        #[arg(long)]
+        agent_user: bool,
         #[arg(long)]
         heartbeat: Option<String>,
         #[arg(long)]
@@ -285,6 +302,13 @@ enum Command {
         state: PathBuf,
     },
 
+    /// AI agents: what they run, and the ones stopped for reaching too far.
+    Agents {
+        #[command(subcommand)]
+        action: Option<AgentAction>,
+        #[arg(long, default_value = audit::STATE_DIR)]
+        state: PathBuf,
+    },
     /// The people who work on this machine, known by SSH key (not by address).
     Owners {
         #[command(subcommand)]
@@ -507,16 +531,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
             audit_log,
             tick,
         } => {
-            let web_logs = match Config::load_or_last_good(&cli.config, &state) {
+            let (web_logs, agents) = match Config::load_or_last_good(&cli.config, &state) {
                 Ok((c, warn)) => {
                     if let Some(w) = warn {
                         eprintln!("pahara: settings error, using the last good settings: {w}");
                     }
-                    c.autoban.web_logs.iter().map(PathBuf::from).collect()
+                    (
+                        c.autoban.web_logs.iter().map(PathBuf::from).collect(),
+                        c.agents.enabled.then(|| c.agents.spec()),
+                    )
                 }
                 Err(e) => {
                     eprintln!("pahara: settings error: {e}");
-                    vec![]
+                    // agents are still recognised with the built-in list
+                    (vec![], Some(Default::default()))
                 }
             };
             eprintln!("{}", sandbox::root_process());
@@ -526,6 +554,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 audit_log,
                 tick,
                 web_logs,
+                agents,
             })?;
             Ok(ExitCode::SUCCESS)
         }
@@ -626,6 +655,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             isolate_allow,
             owner,
             profile,
+            agent_user,
             heartbeat,
             remote_syslog,
             no_commands,
@@ -653,6 +683,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     isolate_allow,
                     owner,
                     profile,
+                    agent_user,
                     heartbeat,
                     remote_syslog,
                     no_commands,
@@ -712,6 +743,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::from(1));
             }
             println!("{}", respond::release(&state)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Agents { action, state } => {
+            let c = Config::load(&cli.config).unwrap_or_default();
+            match action.unwrap_or(AgentAction::List { n: 20 }) {
+                AgentAction::List { n } => print!("{}", pahara::status::agents(&c, &state, n)),
+                AgentAction::Resume { pid } => {
+                    println!("{}", pahara::status::release_agents(&state, pid, false)?)
+                }
+                AgentAction::Kill { pid } => {
+                    println!("{}", pahara::status::release_agents(&state, pid, true)?)
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Owners { action } => {

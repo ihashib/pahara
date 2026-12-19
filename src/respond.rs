@@ -48,6 +48,13 @@ pub enum Request {
         parent: Option<u32>,
     },
 
+    /// Stop (SIGSTOP) an AI agent and everything under it (only with agents.freeze). `agent_pid`
+    /// must still be an agent; 0 means it is known only by `pid`'s environment.
+    Freeze {
+        agent_pid: u32,
+        pid: Option<u32>,
+    },
+
     /// Kill the process and end its login session (only with response.end_session). Nothing happens
     /// if the pid no longer runs `exe`.
     EndSession {
@@ -211,6 +218,7 @@ fn handle(cfg: &Config, state: &Path, req: Request) -> Reply {
         }
         Request::Evidence { pid, parent } => evidence(state, pid, parent),
         Request::EndSession { pid, exe } => end_session(cfg, pid, &exe),
+        Request::Freeze { agent_pid, pid } => freeze(cfg, state, agent_pid, pid),
     };
     match r {
         Ok(t) => reply(true, t),
@@ -1180,6 +1188,170 @@ fn evidence(state: &Path, pid: Option<u32>, parent: Option<u32>) -> Result<Strin
 }
 
 // ---------- ending a session ----------
+
+pub const FROZEN: &str = "frozen-agents.json";
+
+/// One frozen agent: what `pahara agents resume` or `kill` acts on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Frozen {
+    pub tool: String,
+    pub agent_pid: u32,
+    pub pids: Vec<u32>,
+    pub at: String,
+}
+
+pub fn frozen(state: &Path) -> Vec<Frozen> {
+    sys::read_capped(&state.join(FROZEN), 1 << 20)
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_frozen(state: &Path, list: &[Frozen]) -> Result<()> {
+    crate::fsutil::write_atomic(
+        &state.join(FROZEN),
+        serde_json::to_string(list)?.as_bytes(),
+        0o600,
+    )
+}
+
+/// A process and everything started under it.
+pub fn tree(root: u32) -> Vec<u32> {
+    let mut parent = std::collections::HashMap::<u32, Vec<u32>>::new();
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|p| p.parse::<u32>().ok()) else {
+            continue;
+        };
+        let ppid = sys::read(&format!("/proc/{pid}/stat"))
+            .and_then(|s| {
+                s.rsplit_once(')')
+                    .and_then(|(_, r)| r.split_whitespace().nth(1).map(String::from))
+            })
+            .and_then(|p| p.parse::<u32>().ok());
+        if let Some(pp) = ppid {
+            parent.entry(pp).or_default().push(pid);
+        }
+    }
+    let mut out = vec![root];
+    let mut seen = std::collections::HashSet::from([root]);
+    let mut i = 0;
+    while i < out.len() && out.len() < 10_000 {
+        for k in parent.get(&out[i]).into_iter().flatten() {
+            if seen.insert(*k) {
+                out.push(*k);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Send a signal through a pidfd, so a reused pid is never hit.
+pub fn signal(pid: u32, sig: rustix::process::Signal) -> bool {
+    let Some(p) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false;
+    };
+    rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty())
+        .and_then(|fd| rustix::process::pidfd_send_signal(&fd, sig))
+        .is_ok()
+}
+
+fn freeze(cfg: &Config, state: &Path, agent_pid: u32, pid: Option<u32>) -> Result<String> {
+    if !cfg.agents.freeze {
+        bail!("freezing agents is off (agents.freeze)");
+    }
+    let spec = cfg.agents.spec();
+    let exe_args = |p: u32| {
+        let exe = std::fs::read_link(format!("/proc/{p}/exe"))
+            .map(|e| e.display().to_string())
+            .unwrap_or_default();
+        let args: Vec<String> = std::fs::read(format!("/proc/{p}/cmdline"))
+            .unwrap_or_default()
+            .split(|b| *b == 0)
+            .filter(|a| !a.is_empty())
+            .take(8)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect();
+        (exe, args)
+    };
+    // check for ourselves what the request says: the analyzer is not trusted with signals
+    let (root, tool) = if agent_pid > 1 {
+        let (e, a) = exe_args(agent_pid);
+        match spec.tool_of(&e, &a) {
+            Some(t) => (agent_pid, t),
+            None => bail!("pid {agent_pid} is not an agent (any more): nothing touched"),
+        }
+    } else {
+        let p = pid.filter(|p| *p > 1).context("no process to stop")?;
+        let env = std::fs::read(format!("/proc/{p}/environ")).unwrap_or_default();
+        let uid_of = |p: u32| {
+            sys::read(&format!("/proc/{p}/status")).and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("Uid:"))
+                    .and_then(|u| u.split_whitespace().next()?.parse::<u32>().ok())
+            })
+        };
+        let account = uid_of(p).and_then(|u| {
+            sys::login_users()
+                .into_iter()
+                .find(|x| x.1 == u && cfg.agents.users.contains(&x.0))
+        });
+        match (spec.marked(&env), account) {
+            (Some((t, _)), _) => (p, t),
+            // an agent account: from the highest of its processes above this one
+            (None, Some(acct)) => {
+                let mut top = p;
+                for _ in 0..64 {
+                    let up = sys::read(&format!("/proc/{top}/stat")).and_then(|s| {
+                        s.rsplit_once(')')
+                            .and_then(|(_, r)| r.split_whitespace().nth(1)?.parse::<u32>().ok())
+                    });
+                    match up {
+                        Some(u) if u > 1 && uid_of(u) == Some(acct.1) => top = u,
+                        _ => break,
+                    }
+                }
+                (top, format!("account {}", acct.0))
+            }
+            (None, None) => bail!("pid {p} is not an agent's (any more): nothing touched"),
+        }
+    };
+    let mut stopped = vec![];
+    // twice: what the tree started while the first round ran
+    for _ in 0..2 {
+        for p in tree(root) {
+            if stopped.contains(&p) || p <= 1 {
+                continue;
+            }
+            let (e, _) = exe_args(p);
+            let name = e.rsplit('/').next().unwrap_or("");
+            if crate::lockdown::kept_program(name) {
+                continue;
+            }
+            if signal(p, rustix::process::Signal::STOP) {
+                stopped.push(p);
+            }
+        }
+    }
+    if stopped.is_empty() {
+        bail!("{tool} (pid {root}) exited before it could be stopped");
+    }
+    let mut list = frozen(state);
+    list.retain(|f| f.agent_pid != root);
+    list.push(Frozen {
+        tool: tool.clone(),
+        agent_pid: root,
+        pids: stopped.clone(),
+        at: jiff::Zoned::now().strftime("%F %T %Z").to_string(),
+    });
+    save_frozen(state, &list)?;
+    Ok(format!(
+        "stopped {tool} (pid {root}) and {} process(es) under it; nothing was killed. sudo pahara agents resume (or kill)",
+        stopped.len().saturating_sub(1)
+    ))
+}
 
 fn end_session(cfg: &Config, pid: u32, exe: &str) -> Result<String> {
     use std::os::fd::AsRawFd;

@@ -35,6 +35,8 @@ pub struct Config {
     pub ntfy: Ntfy,
     /// HTTPS endpoint (own, Slack or Discord); signed when a secret is set.
     pub webhook: Webhook,
+    /// AI agents: no owner trust; reaching for credentials, startup files, root or pahara stops them.
+    pub agents: Agents,
     /// The people who work on this machine (`[[owner]]`). Empty: logins are learned as they come.
     #[serde(rename = "owner")]
     pub owners: Vec<Owner>,
@@ -48,6 +50,42 @@ pub enum Profile {
     #[default]
     Server,
     Workstation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Agents {
+    pub enabled: bool,
+    /// Freeze (SIGSTOP) an agent that reaches for credentials, startup files, root or pahara.
+    /// Nothing is killed; `pahara agents resume` or `kill`.
+    pub freeze: bool,
+    /// Extra agent program names (Claude Code, Codex, Gemini CLI, Aider and others are built in).
+    pub programs: Vec<String>,
+    /// Extra environment markers (NAME or NAME=VALUE) agents set for their commands.
+    pub markers: Vec<String>,
+    /// Accounts that only run agents: everything they run is an agent's, their home its workspace.
+    pub users: Vec<String>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            freeze: true,
+            programs: vec![],
+            markers: vec![],
+            users: vec![],
+        }
+    }
+}
+
+impl Agents {
+    pub fn spec(&self) -> crate::watch::agents::Spec {
+        crate::watch::agents::Spec {
+            programs: self.programs.clone(),
+            markers: self.markers.clone(),
+        }
+    }
 }
 
 /// A person who works on this machine. Trusted by identity (key, Tailscale login), never by address:
@@ -826,6 +864,23 @@ impl Config {
             .is_some_and(|c| c.is_empty())
         {
             p.push("backups.check_command: the first item is the program".into());
+        }
+        for u in &self.agents.users {
+            if u.is_empty()
+                || u == "root"
+                || !u
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                p.push(format!(
+                    "agents.users: '{u}' is not an account name for agents"
+                ));
+            }
+            if self.is_owner_account(u) {
+                p.push(format!(
+                    "agents.users: '{u}' is also an owner; an agent account must be its own"
+                ));
+            }
         }
         let mut seen = std::collections::BTreeSet::new();
         for o in &self.owners {

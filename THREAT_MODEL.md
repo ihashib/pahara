@@ -13,6 +13,8 @@ weaknesses: missing updates, weak settings, exposed ports, old kernels.
 | Internet (password guessing, scans, web probes) | Temporary nftables bans; IPv6 bans cover the /64. Never banned: private, Tailscale and reserved ranges, addresses that logged in with a key, the never-ban list, current SSH sessions, the machine's own addresses, gateways, DNS, mail and log servers. Only sshd-authenticated journal lines count as SSH failures. Scan bans rely on spoofable source addresses, so a forged scan can block a third party for `autoban.hours`. |
 | Local user (stolen key, web app hole) | New logins, suspicious commands, decoy access, new outbound programs, programs running from temp dirs or memory, and forged log lines are all alerts. Nothing a normal user does triggers a response. |
 | Root | New keys and accounts, extra uid 0, sudoers, cron/systemd changes, `ld.so.preload`, setuid files, modified system binaries, kernel modules, taint, hidden processes. Alerts leave the machine within seconds. |
+| AI agent (prompt injection, a mistake, a malicious tool) | Zero trust, on both profiles. Its ordinary work is logged; reaching for credentials, startup files, root (`sudo`, `su`), pahara or the audit system, or a decoy freezes it (SIGSTOP, nothing killed); deleting outside its workspace alerts. Agents are recognised by program, by package and by the markers they set; a process that leaves the tree keeps the markers unless it clears them, and then is judged like any other process. For a hard boundary, run agents as their own account (`agents.users`): the kernel then keeps them from the owners' files. |
+| Someone sharing your IPv4 address (CGNAT, NAT VPS) | Logins are trusted by key, never by address. A remote session is trusted only after an owner's key logged in from it; otherwise it is judged strictly. |
 | Root that knows about pahara | Root can stop any process. Mitigations: off-machine log forwarding, the silence alarm (`heartbeat.url`), and an email whenever a pahara service is stopped without the owner's code. |
 
 ## Limits
@@ -22,6 +24,8 @@ weaknesses: missing updates, weak settings, exposed ports, old kernels.
 - Hardware and firmware attacks (side channels, Rowhammer, firmware implants) are not visible;
   only the related weaknesses are reported.
 - It does not clean up a compromised machine. Rebuild it and rotate every credential it held.
+- Agent rules read the commands an agent runs. File reads made inside the agent's own process
+  (not through a command) are only seen for decoys; the agent account closes that gap.
 - Command rules that match program names can be evaded by renaming. Decoys, account/key/file
   integrity, outbound program tracking and hidden-process checks don't depend on names.
 

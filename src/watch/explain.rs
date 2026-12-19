@@ -143,6 +143,30 @@ fn explain_host(cat: &str, text: &str) -> Plain {
     match cat {
         "attack" | "command" => command(t),
         "decoy" => decoy(t),
+        "agent" if t.starts_with("AGENT STOPPED") => p(
+            "agent-stopped",
+            0,
+            "AI agent stopped",
+            format!("An AI agent reached for something agents never get (credentials, startup files, root, pahara or a decoy) and was frozen: {}.", short(t.split_once("): ").map_or(t, |x| x.1), 200)),
+            "Agents are never trusted with these. A prompt injection (text in a web page, issue or file that tells the agent what to do) or a mistake can cause it; so can a tool you asked for.",
+            "Look at what it was doing: sudo pahara agents. Yours and fine: sudo pahara agents resume. Not: sudo pahara agents kill, and check what else it touched (sudo pahara alerts).",
+        ),
+        "agent" if t.starts_with("AGENT") => p(
+            "agent-alert",
+            2,
+            "AI agent did something risky",
+            format!("An AI agent did this: {}.", short(t.trim_start_matches("AGENT "), 200)),
+            "It kept working. Agents are not trusted outside their workspace.",
+            "Check it was what you asked for: sudo pahara agents.",
+        ),
+        "agent" => p(
+            "agent-activity",
+            6,
+            "AI agent activity",
+            short(t, 160),
+            "Recorded, not acted on: an agent's ordinary work matched a pattern that would alert for anyone else.",
+            "Nothing, unless it wasn't asked for.",
+        ),
         "login" if t.starts_with("UNKNOWN KEY") => p(
             "login-unknown-key",
             1,

@@ -25,6 +25,8 @@ pub struct Opts {
     pub tick: u64,
     /// Web access logs to forward.
     pub web_logs: Vec<PathBuf>,
+    /// How to recognise AI agents; None: off.
+    pub agents: Option<super::agents::Spec>,
 }
 
 const MAX_LINE: usize = 64 * 1024;
@@ -109,14 +111,20 @@ pub fn run_collector(o: Opts) -> Result<()> {
     );
     let audit = o.audit_log.clone();
     let t = tx.clone();
+    let agents = o.agents.clone();
     std::thread::spawn(move || {
+        let tagger = std::cell::RefCell::new(super::agents::Tagger::new(
+            agents.clone().unwrap_or_default(),
+            agents.is_some(),
+        ));
         follow_file(&audit, &t, |l| {
             (l.starts_with("type=SYSCALL")
                 || l.starts_with("type=EXECVE")
                 || l.starts_with("type=CWD")
-                || l.starts_with("type=EOE"))
+                || l.starts_with("type=EOE")
+                || l.starts_with("type=USER_LOGIN"))
             .then(|| Msg::Audit {
-                line: tag_container(l),
+                line: tagger.borrow_mut().tag(l),
             })
         })
     });
@@ -364,27 +372,6 @@ fn poll(tx: &SyncSender<Msg>, state: &Path, tick: u64) {
         }
         n += 1;
         std::thread::sleep(Duration::from_secs(tick));
-    }
-}
-
-/// Container processes share the kernel, so their audit records look like the host's. Tag the
-/// record with the container (" pahara_ctr=ID") from its cgroup, or its parent's if it already
-/// exited.
-fn tag_container(line: &str) -> String {
-    if !line.starts_with("type=SYSCALL") {
-        return line.to_string();
-    }
-    let num = |key: &str| -> Option<u32> {
-        line.split_whitespace()
-            .find_map(|w| w.strip_prefix(key))
-            .and_then(|v| v.parse().ok())
-    };
-    match num("pid=")
-        .and_then(sys::container_of)
-        .or_else(|| num("ppid=").and_then(sys::container_of))
-    {
-        Some(id) => format!("{line} pahara_ctr={id}"),
-        None => line.to_string(),
     }
 }
 

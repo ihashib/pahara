@@ -67,7 +67,8 @@ The install script refuses downgrades unless `ALLOW_DOWNGRADE=1`.
    default), and which addresses may still SSH in during isolation.
 6. Response to a critical audit finding: lockdown (server default, shows what it stops) or email
    only (workstation default).
-7. Optional: silence alarm URL, syslog server.
+7. Optional: an `agent` account for running AI agents (see [AI agents](#ai-agents)).
+8. Optional: silence alarm URL, syslog server.
 
 Every question has a flag (`pahara setup --help`); `--yes` takes the defaults.
 
@@ -214,6 +215,37 @@ sudo pahara owners remove USER [--key SHA256:...]
 An account's `authorized_keys` can hold other people's keys; register only the owner's own. Every
 change to the owners is emailed with the rest of the settings' changes.
 
+## AI agents
+
+Claude Code, Codex, Gemini CLI, Aider, Cursor agent, Copilot CLI and others (plus
+`agents.programs`) get no owner trust on either profile, even though they run as you. They may
+work freely in their workspace: the folder they were started in. Started in a home folder (or
+higher), the workspace leaves out hidden folders and other people's homes.
+
+| An agent... | |
+|---|---|
+| builds, tests, commits, runs containers, edits its workspace | logged (`sudo pahara agents`) |
+| matches a pattern that alerts for anyone else | noted in the digest |
+| deletes outside its workspace (temp folders are fine) | alert |
+| reads credentials (SSH keys, cloud and GitHub tokens, browser stores, keyrings, `.env` outside its workspace) | frozen |
+| writes startup files (shell rc, crontabs, systemd units, autostart, `authorized_keys`, `~/.ssh/config`) | frozen |
+| runs `sudo`, `su` or `pkexec`; touches pahara or the audit system | frozen |
+| opens a decoy (a folder-wide search only alerts) | frozen |
+
+Frozen means stopped with SIGSTOP, with everything under it, and emailed; nothing is killed.
+
+```
+sudo pahara agents                  running and frozen agents, recent commands
+sudo pahara agents resume [PID]     let it go on
+sudo pahara agents kill [PID]       end it
+```
+
+`agents.freeze = false` alerts instead of freezing.
+
+The strongest setup is a separate account (setup offers `agent`, or list any in `agents.users`):
+everything it runs counts as an agent's, and the kernel keeps it from your keys and files. Start
+agents with `sudo -iu agent`; share a project with it through a group or an ACL.
+
 ## Automatic response
 
 Triggers (each needs root to cause):
@@ -313,6 +345,7 @@ pahara bans / unban <ip>         list or lift bans
 pahara release                   lift isolation
 pahara unlock                    lift a lockdown, restore saved crontabs
 pahara owners list|add|remove    who works here (by SSH key)
+pahara agents [resume|kill PID]  AI agents: running, frozen, recent commands
 pahara decoys list|install|remove
 pahara harden [--apply ...|--confirm STEP|--undo STEP]
 pahara setup [--remove]          set up, or switch off (emailed code)
@@ -453,6 +486,15 @@ Re-run `sudo pahara setup` after changing the schedule, decoys or remote logging
 | outside_ports | [] | empty = ~60 common ports |
 
 If the scanned machines run pahara, add this machine to their `autoban.never`.
+
+### [agents]
+| Key | Default | |
+|---|---|---|
+| enabled | true | watch AI agents |
+| freeze | true | freeze an agent that reaches too far (false: alert only) |
+| programs | [] | extra agent program names |
+| markers | [] | extra environment markers (`NAME` or `NAME=VALUE`) |
+| users | [] | accounts that only run agents |
 
 ### [[owner]]
 One block per person.

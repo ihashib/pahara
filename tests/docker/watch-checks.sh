@@ -41,7 +41,7 @@ push=$(cat /out/push/*push-ntfy.txt 2>/dev/null)
 echo "$push" | grep -q "Title: \[.*\] BREAK-IN SIGN" && echo "$push" | grep -q "Priority: 5" && ok "ntfy: the break-in sign was pushed, top priority" || no "ntfy: no urgent push: $(ls /out/push 2>&1 | head -3)"
 echo "$push" | grep -q "alert(s): .*change" && ok "ntfy: alerts pushed as kinds and counts" || no "ntfy: no alert summary"
 echo "$push" | grep -qE "$D1|attacker@evil|leakmarker|sudoers.d/evil" && no "ntfy summary carried details" || ok "ntfy summaries carry no paths, keys or names"
-$B alerts -n 50 | grep -q "\[id [0-9a-f]\{8\}\]" && ok "pahara alerts lists alerts with their ids" || no "pahara alerts: $($B alerts -n 3 2>&1)"
+$B alerts -n 50 | grep -q "  id [0-9a-f]\{8\}$" && ok "pahara alerts lists alerts with their ids" || no "pahara alerts: $($B alerts -n 3 2>&1)"
 ! grep -rq leakmarker /out /tmp/analyzer.log /tmp/collector.log /var/lib/pahara 2>/dev/null && ok "a home key file linked to /etc/shadow leaks nothing" || no "shadow content leaked"
 echo "$all" | grep -q "BREAK-IN SIGN: decoy" && ok "decoy read -> immediate break-in email" || no "no decoy email"
 echo "$all" | grep -q "$D1 by /usr/bin/cat, user other (as root)" && ok "email names the file, program and user" || no "decoy email details"
