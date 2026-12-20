@@ -30,6 +30,8 @@ cleanup() {
   rm -rf /tmp/pt-* /var/tmp/pt-*
   isolated && pahara release >/dev/null 2>&1
   systemctl is-active --quiet pahara-analyzer || { touch /run/pahara-authorized; systemctl start pahara-analyzer; }
+  # results always reach the invoking user, even after an early stop
+  [ -f "$OUT" ] && cp "$OUT" "$UH/" && chown "$U": "$UH/$(basename "$OUT")"
 }
 trap cleanup EXIT
 
