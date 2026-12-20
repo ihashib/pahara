@@ -175,13 +175,35 @@ fn rule(key: &str, path: &Path) -> Vec<String> {
     ]
 }
 
+/// (key, path) of pahara's home watches in `auditctl -l` output.
+fn loaded(listing: &str) -> Vec<(String, String)> {
+    listing
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let path = w
+                .iter()
+                .position(|x| *x == "-w")
+                .and_then(|i| w.get(i + 1))?;
+            let key = w
+                .iter()
+                .position(|x| *x == "-k")
+                .and_then(|i| w.get(i + 1))?;
+            (key.starts_with(CRED) || key.starts_with(START))
+                .then(|| (key.to_string(), path.to_string()))
+        })
+        .collect()
+}
+
 /// Write the rules and the map, and load the change into the running audit system. Returns how
 /// many files are watched.
 pub fn refresh() -> Result<usize> {
     let now = targets();
-    let old = read_map(Path::new(MAP));
-    // unload watches that are gone; load new ones (one bad path can't stop the rest)
-    for (k, _, p) in &old {
+    // compare with what the kernel has loaded, not with the last map: deleting a watched file's
+    // folder (a removed account, a recreated ~/.ssh) drops its watch without telling anyone
+    let loaded = loaded(&run("auditctl", &["-l"], secs(10)).stdout);
+    // unload watches that are gone; load missing ones (one bad path can't stop the rest)
+    for (k, p) in &loaded {
         if !now.iter().any(|(nk, _, _)| nk == k) {
             let mut a = rule(k, Path::new(p));
             a[0] = "-W".into();
@@ -190,7 +212,7 @@ pub fn refresh() -> Result<usize> {
         }
     }
     for (k, _, p) in &now {
-        if !old.iter().any(|(ok, _, _)| ok == k) {
+        if !loaded.iter().any(|(lk, _)| lk == k) {
             let a = rule(k, p);
             let args: Vec<&str> = a.iter().map(String::as_str).collect();
             let _ = run("auditctl", &args, secs(10));
@@ -298,6 +320,24 @@ mod tests {
         ] {
             assert!(!rule_safe(Path::new(bad)), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn loaded_watches_are_read_from_auditctl() {
+        let l = "-a always,exit -F arch=b64 -S execve -k exec\n-w /home/a/.ssh/id_rsa -p r -k pahara-hc-0123456789abcdef\n-w /home/a/.bashrc -p wa -k pahara-hs-fedcba9876543210\n-w /etc/passwd -p wa -k identity\n";
+        assert_eq!(
+            loaded(l),
+            vec![
+                (
+                    "pahara-hc-0123456789abcdef".into(),
+                    "/home/a/.ssh/id_rsa".into()
+                ),
+                (
+                    "pahara-hs-fedcba9876543210".into(),
+                    "/home/a/.bashrc".into()
+                ),
+            ]
+        );
     }
 
     #[test]

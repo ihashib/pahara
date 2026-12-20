@@ -78,6 +78,8 @@ R=/etc/audit/rules.d/06-pahara-homes.rules
 [ "$(grep "$MH/" "$R" | grep -c ' -p r ')" -le 40 ] && ok "one account is capped at 40 credential watches" || no "crowding cap not applied"
 [ -z "$KEY" ] || grep -q -- "-w $KEY -p r" "$R" && ok "owner's key still watched" || no "owner's key crowded out"
 auditctl -l | grep -q -- '-a never\|^No rules' && no "audit rules emptied" || ok "audit rules intact ($(auditctl -l | wc -l) loaded)"
+w=$(grep -c '^-w' "$R"); l=$(auditctl -l | grep -c ' -k pahara-h')
+[ "$w" = "$l" ] && ok "every home watch in the rules file is loaded ($l)" || no "home watches: $w in the file, $l loaded"
 
 echo "== 4. a fake agent (malware calling itself claude)" | tee -a "$OUT"
 m=$(mark)
