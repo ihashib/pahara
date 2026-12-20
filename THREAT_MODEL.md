@@ -69,6 +69,15 @@ weaknesses: missing updates, weak settings, exposed ports, old kernels.
   run programs or read evidence.
 - Automatic responses need root-level evidence, so an intruder who stays a normal user is
   reported, not stopped.
+- Credential-read watches cover a known list of secret stores (SSH keys, cloud/GitHub/Docker/Kube
+  tokens, `.netrc`, GPG keys, browser stores). A secret kept somewhere pahara doesn't know is read
+  unseen; the watches follow the inode, so a hardlink or bind mount to a watched file is still
+  caught. The audit's own file-integrity, account and outbound checks don't depend on the path.
+- Blinding auditd (`auditctl -e 0`/`-D`) stops command and decoy visibility, but the collector
+  watches account and key files directly (inotify) and the nightly audit re-checks from scratch,
+  so a new uid-0 account, a changed system binary or `ld.so.preload` is still caught.
+- The silence alarm (`heartbeat.url`) is what catches a root attacker who stops pahara *and* blocks
+  outbound email: without it, that pair is silent. Setting it is strongly advised on a server.
 - Recording every command (auditd) costs CPU on busy build machines. `--no-commands` turns it
   off, along with command and decoy detection.
 

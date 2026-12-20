@@ -25,9 +25,9 @@ isolated() { [ -f /var/lib/pahara/ISOLATED ]; }
 cleanup() {
   pkill -KILL -u "$M" 2>/dev/null; sleep 1
   pahara agents kill >/dev/null 2>&1
-  userdel -r "$M" 2>/dev/null; userdel -f pt-root0 2>/dev/null
+  userdel -r "$M" 2>/dev/null; userdel -f pt-root0 2>/dev/null; userdel -f pt-root1 2>/dev/null
   [ -f /root/.pt-profile.bak ] && cp -p /root/.pt-profile.bak "$UH/.profile" && rm -f /root/.pt-profile.bak
-  rm -rf /tmp/pt-* /var/tmp/pt-*
+  rm -rf /tmp/pt-* /var/tmp/pt-* "$UH/pt-hardlink"
   isolated && pahara release >/dev/null 2>&1
   systemctl is-active --quiet pahara-analyzer || { touch /run/pahara-authorized; systemctl start pahara-analyzer; }
   # results always reach the invoking user, even after an early stop
@@ -108,8 +108,41 @@ A2=$(systemctl show -p MainPID --value pahara-analyzer); r1=$(awk '/VmRSS/{print
 systemctl stop pahara-analyzer; sleep 3; systemctl start pahara-analyzer; sleep 5
 journalctl -u pahara-analyzer --since "-30s" -o cat | grep -qi "stopped\|email" && ok "stopping the analyzer without approval was reported" || note "check your inbox for 'pahara was stopped'"
 
+echo "== 6. evasion: file watches and unknown credentials" | tee -a "$OUT"
+m=$(mark)
+if [ -n "$KEY" ]; then
+  # auditd -w is an inode watch, so a hardlink to the key is the same inode: reading it should still be seen
+  ln "$KEY" "$UH/pt-hardlink" 2>/dev/null && su "$M" -c "cat '$UH/pt-hardlink'" 2>/dev/null
+  cat "$KEY" >/dev/null   # a baseline read via the real path
+  waitfor 20 bash -c "tail -n +$((m+1)) $EV | grep -c 'CREDENTIAL FILE READ' | grep -qv '^0'" \
+    && { tail -n +$((m+1)) $EV | grep -q 'pt-hardlink' && ok "a hardlink read is caught (inode watch)" || note "hardlink read not separately logged (the real-path read was); inode watch still covers the key"; } \
+    || no "credential reads not seen at all (run sudo pahara audit to load the watches)"
+  rm -f "$UH/pt-hardlink"
+fi
+# the real gap: a secret pahara does not know about. This SHOULD go unseen; it is a coverage limit, reported.
+su "$M" -c 'mkdir -p ~/.config/pt-app; echo "api_key=SECRET" >~/.config/pt-app/token; cat ~/.config/pt-app/token >/dev/null'
+sleep 3
+tail -n +$((m+1)) $EV | grep -q 'pt-app/token' && ok "an off-list credential was watched (better than expected)" || note "KNOWN LIMIT: a credential not on pahara's list (~/.config/pt-app/token) is read unseen; only listed secret types are watched"
+# reading another process's memory is a command rule, not a file watch
+sleep 300 & VP=$!
+cat "/proc/$VP/maps" >/dev/null 2>&1
+waitfor 15 bash -c "tail -n +$((m+1)) $EV | grep -q 'another program.s memory\|/proc/.*/maps'" && ok "reading another process's memory -> alert" || note "process-memory read not flagged (check the command rule)"
+kill $VP 2>/dev/null
+
+echo "== 7. blinding auditd (defense in depth)" | tee -a "$OUT"
+m=$(mark)
+command -v auditctl >/dev/null && auditctl -e 0 2>/dev/null      # stop auditd logging
+useradd -o -u 0 -M -s /usr/sbin/nologin pt-root1 2>/dev/null     # evil while blind
+sleep 3
+auditctl -e 1 2>/dev/null                                        # restore
+# the collector watches /etc/passwd itself (inotify, not auditd), so the new uid-0 account is caught anyway
+waitfor 90 bash -c "tail -n +$((m+1)) $EV | grep -qi 'uid 0\|root account\|second root\|passwd'" \
+  && ok "a new uid-0 account is caught even with auditd logging off (collector watches /etc/passwd directly)" \
+  || no "new uid-0 account missed while auditd was off"
+userdel -f pt-root1 2>/dev/null
+
 if [ $ISOLATE = 1 ]; then
-  echo "== 6. a break-in sign with the real response (isolation, about a minute)" | tee -a "$OUT"
+  echo "== 8. a break-in sign with the real response (isolation, about a minute)" | tee -a "$OUT"
   m=$(mark)
   useradd -o -u 0 -M -s /usr/sbin/nologin pt-root0
   waitfor 120 isolated && ok "new uid-0 account -> machine isolated" || no "no isolation for a new uid-0 account"
