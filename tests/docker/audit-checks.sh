@@ -52,4 +52,17 @@ $B unlock | grep -q "flag cleared" && [ ! -f /var/lib/pahara/LOCKDOWN ] && ok "u
 mkdir -p /run/creds; cp /etc/pahara/secrets.toml /run/creds/secrets
 CREDENTIALS_DIRECTORY=/run/creds $B --secrets /nonexistent check-config >/dev/null && ok "secrets read from the systemd credential" || no "credential secrets"
 $B timer-unit | grep -q "OnCalendar=\*-\*-\* 01:00:00 Asia/Dhaka" && ok "timer: daily 01:00 Asia/Dhaka" || no "timer: $($B timer-unit | grep OnCalendar)"
+# --- home watches: an ordinary user tries to add audit rules root loads at boot, to crowd out root's key, and
+# to point a watch outside their home. auditctl is a stand-in that records its arguments (no audit here).
+useradd -m -s /bin/bash homeattacker; mkdir -p /etc/audit/rules.d /root/.ssh /var/lib/pahara/watch
+printf '#!/bin/sh\necho "$*" >>/tmp/auditctl.log\n' >/usr/local/sbin/auditctl; chmod 755 /usr/local/sbin/auditctl
+echo k >/root/.ssh/id_ed25519; echo c >/etc/credentials
+su homeattacker -c 'mkdir -p ~/.ssh; for i in $(seq 1 300); do echo k >~/.ssh/id_$i; done; echo k >"$HOME/.ssh/id_x
+-D"; echo k >"$HOME/.ssh/id_y -e 0"; ln -s /etc ~/.aws'
+$B audit >/dev/null 2>&1
+R=/etc/audit/rules.d/06-pahara-homes.rules
+grep -q "^-w /root/.ssh/id_ed25519 -p r " $R && ok "root's key is watched despite 300 of another user's" || no "root's key missing: $(head -3 $R)"
+! grep -qv "^-w \|^#" $R && ok "the rules file holds only watch rules (no -D or -e 0 from a file name)" || no "injected: $(grep -v '^-w \|^#' $R | head -2)"
+! grep -q "/etc/credentials" $R && ok "a symlinked folder can't point a watch outside the home" || no "watch outside the home"
+[ "$(grep '/home/homeattacker/' $R | grep -c ' -p r ')" -le 40 ] && ok "one account gets at most 40 credential watches" || no "$(grep '/home/homeattacker/' $R | grep -c ' -p r ') credential watches for one account"
 echo "== $pass passed, $fail failed"; [ $fail = 0 ]

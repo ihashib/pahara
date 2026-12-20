@@ -31,6 +31,24 @@ pub fn kept_program(name: &str) -> bool {
     KEEP_PROGRAMS.contains(&name)
 }
 
+/// A running process that really is one of the kept programs: the name, run by root from a system
+/// folder. A copy of any program can be named sshd.
+pub fn really_kept(pid: u32, exe: &str) -> bool {
+    let exe = exe.trim_end_matches(" (deleted)");
+    let base = exe.rsplit('/').next().unwrap_or("");
+    let root = crate::sys::read(&format!("/proc/{pid}/status")).is_some_and(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .and_then(|u| u.split_whitespace().next())
+            == Some("0")
+    });
+    kept_program(base)
+        && root
+        && ["/usr/", "/lib/", "/bin/", "/sbin/"]
+            .iter()
+            .any(|d| exe.starts_with(d))
+}
+
 pub fn kept_unit(unit: &str) -> bool {
     let u = unit.strip_suffix(".service").unwrap_or(unit);
     KEEP_UNITS.contains(&u) || u.starts_with("pahara")
@@ -65,7 +83,7 @@ fn kill_matching(pattern: &str) -> (Vec<String>, Vec<String>) {
             .rsplit('/')
             .next()
             .unwrap_or("");
-        if exe.is_empty() || kept_program(base) {
+        if exe.is_empty() || really_kept(pid, &exe) {
             spared.push(format!(
                 "{pid} ({})",
                 if exe.is_empty() { "?" } else { base }

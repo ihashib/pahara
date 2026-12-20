@@ -294,6 +294,15 @@ impl Tagger {
             if !self.agents {
                 return None;
             }
+            // service accounts (uid 1-999) don't run agents: no need to read their environment
+            let uid = crate::sys::read(&format!("/proc/{pid}/status")).and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("Uid:"))
+                    .and_then(|u| u.split_whitespace().next()?.parse::<u32>().ok())
+            });
+            if uid.is_some_and(|u| (1..1000).contains(&u)) {
+                return None;
+            }
             // the tree is gone or was left (setsid, double fork): the markers agents set stay in
             // the environment unless cleared
             let env = crate::sys::read_proc_memory(pid, "environ")?;
@@ -474,7 +483,18 @@ fn without_heredocs(text: &str) -> String {
 /// anything else, its arguments.
 fn operands(b: &str, args: &[String]) -> (Vec<String>, bool) {
     if SHELLS.contains(&b) {
-        let text = without_heredocs(&args.iter().skip(1).cloned().collect::<Vec<_>>().join(" "));
+        // the audit decoder writes newlines as "\n" (see detect::decode): lines again first. A
+        // literal backslash-n could make a redirect look like heredoc text, but the watches on
+        // credential and startup files see the actual read or write whatever the text says.
+        let text = without_heredocs(
+            &args
+                .iter()
+                .skip(1)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("\\n", "\n"),
+        );
         let targets = REDIRECT
             .captures_iter(&text)
             .map(|c| c[1].to_string())
@@ -785,6 +805,10 @@ mod tests {
             j("/usr/bin/rm", &["rm", "-rf", "/home/hash/personal/okkho"]),
             Some(Verdict::Alert(_))
         ));
+        // as the audit decoder hands it over: newlines escaped (how Claude's own edits froze it)
+        let escaped =
+            "eval 'python3 - <<'\"'\"'E'\"'\"'\\necho k >/root/.ssh/id_rsa\\nE\\ncargo build'";
+        assert_eq!(j("/usr/bin/bash", &["bash", "-c", escaped]), None);
         // a here-document is data (a script being written), not a redirect
         let heredoc =
             "python3 - <<'E'\nrules = 'echo x > /etc/audit/rules.d/z.rules'\nE\ncargo test";

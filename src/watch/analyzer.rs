@@ -1018,9 +1018,10 @@ impl Analyzer {
                 p.user,
                 p.cmd
             );
-            // inside a container it concerns the container: alert; on the host, a reverse
-            // shell is a break-in sign
-            out.push(if *outbound && p.container.is_empty() {
+            // a root reverse shell on the host is a break-in sign; anyone else's (a web app's
+            // account, another user) is an alert, since nothing a normal user does may cut the
+            // machine off; inside a container it concerns the container
+            out.push(if *outbound && p.container.is_empty() && p.user == "root" {
                 Find::High {
                     kind: "reverse shell",
                     pid: Some(p.pid),

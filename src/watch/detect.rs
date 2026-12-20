@@ -1157,18 +1157,26 @@ impl ExecWatch {
                 },
                 None => Workspace::new(start, &self.homes),
             };
-            let verdict = judge(&exe, &args, &cwd, &ws, self.self_exe.as_deref()).or_else(|| {
-                why.iter()
-                    .find(|w| {
-                        [
-                            "reverse shell",
-                            "turning off a defence",
-                            "new admin account",
-                        ]
-                        .contains(&w.as_str())
-                    })
-                    .map(|w| Verdict::Freeze(w.clone()))
-            });
+            let verdict = judge(&exe, &args, &cwd, &ws, self.self_exe.as_deref())
+                .or_else(|| {
+                    why.iter()
+                        .find(|w| {
+                            [
+                                "reverse shell",
+                                "turning off a defence",
+                                "new admin account",
+                            ]
+                            .contains(&w.as_str())
+                        })
+                        .map(|w| Verdict::Freeze(w.clone()))
+                })
+                // being an agent never makes a serious guess quieter than it is for anyone else:
+                // malware can call itself claude or set an agent's marker
+                .or_else(|| {
+                    why.iter()
+                        .find(|w| serious(w))
+                        .map(|w| Verdict::Alert(w.clone()))
+                });
             let guessed = if why.is_empty() {
                 String::new()
             } else {
@@ -1320,6 +1328,17 @@ mod tests {
             ),
             "{f:?}"
         );
+        // ...but a serious one is emailed: malware can call itself claude
+        for (n, exe, args) in [
+            (31, "/usr/bin/bash", "bash -c history -c"),
+            (32, "/tmp/miner", "miner --donate-level 1"),
+        ] {
+            let f = exec(&mut w, n, &agent.replace("/usr/bin/cat", exe), &argv(args));
+            assert!(
+                matches!(verdict(&f), Some(Verdict::Alert(_))),
+                "{args}: {f:?}"
+            );
+        }
         // a decoy: a search gets an alert, a read stops it
         w.decoys
             .insert("pahara-decoy-1".into(), "/home/hash/.aws/backup.csv".into());

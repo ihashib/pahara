@@ -66,16 +66,40 @@ fn key(prefix: &str, path: &Path) -> String {
     )
 }
 
-/// (key, uid, path) of every file to watch, credentials first.
+/// Watches per home, so one account's files can't crowd out the others'.
+const PER_HOME: usize = 40;
+
+/// A path that can go on one line of an audit rules file as it is: file names are chosen by the
+/// account that owns the home, and a newline would add a rule of theirs (`-D`, `-e 0`) that root
+/// loads at boot.
+fn rule_safe(p: &Path) -> bool {
+    p.to_str().is_some_and(|s| {
+        s.chars()
+            .all(|c| !c.is_control() && !c.is_whitespace() && c != '"' && c != '\'' && c != '\\')
+    })
+}
+
+/// (key, uid, path) of every file to watch: root's home first, credentials before startup files.
 pub fn targets() -> Vec<(String, u32, PathBuf)> {
     let mut cred = vec![];
     let mut start = vec![];
-    for (_, uid, home) in sys::all_accounts() {
+    let mut accounts = sys::all_accounts();
+    accounts.sort_by_key(|a| a.1 != 0);
+    for (_, uid, home) in accounts {
         let home = PathBuf::from(&home);
         if home == Path::new("/") || !home.is_dir() || home.starts_with("/nonexistent") {
             continue;
         }
-        let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_symlink());
+        let Ok(real_home) = std::fs::canonicalize(&home) else {
+            continue;
+        };
+        let (c0, s0) = (cred.len(), start.len());
+        // a real file inside this home (no symlinked folder leading elsewhere), safe to write down
+        let exists = |p: &Path| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_symlink())
+                && std::fs::canonicalize(p).is_ok_and(|r| r.starts_with(&real_home))
+                && rule_safe(p)
+        };
         // private SSH keys: id_* without .pub
         for e in std::fs::read_dir(home.join(".ssh"))
             .into_iter()
@@ -114,6 +138,8 @@ pub fn targets() -> Vec<(String, u32, PathBuf)> {
                 start.push((uid, p));
             }
         }
+        cred.truncate(c0 + PER_HOME);
+        start.truncate(s0 + START_FILES.len());
     }
     cred.into_iter()
         .map(|(u, p)| (key(CRED, &p), u, p))
@@ -259,6 +285,20 @@ pub fn expected_reader(path: &str, exe: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_could_add_audit_rules_are_never_written() {
+        assert!(rule_safe(Path::new("/home/a/.ssh/id_ed25519")));
+        for bad in [
+            "/home/a/.ssh/id_x\n-D",
+            "/home/a/.ssh/id_x\r-e 0",
+            "/home/a/.ssh/id x",
+            "/home/a/.ssh/id_\"x",
+            "/home/a/.ssh/id_\\x",
+        ] {
+            assert!(!rule_safe(Path::new(bad)), "{bad:?}");
+        }
+    }
 
     #[test]
     fn readers_and_keys() {

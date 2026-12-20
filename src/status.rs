@@ -319,12 +319,13 @@ pub fn release_agents(state: &Path, pid: Option<u32>, kill: bool) -> anyhow::Res
     let mut said = vec![];
     for f in &hit {
         let mut n = 0;
-        for p in &f.pids {
-            // a killed process must not be left stopped either
+        for (i, p) in f.pids.iter().enumerate() {
+            // only the process that was frozen, not one that got its pid later
+            let start = f.starts.get(i).copied().filter(|t| *t > 0);
             let ok = if kill {
-                crate::respond::signal(*p, Signal::KILL)
+                crate::respond::signal_same(*p, start, Signal::KILL)
             } else {
-                crate::respond::signal(*p, Signal::CONT)
+                crate::respond::signal_same(*p, start, Signal::CONT)
             };
             n += usize::from(ok);
         }

@@ -1284,7 +1284,30 @@ pub struct Frozen {
     pub tool: String,
     pub agent_pid: u32,
     pub pids: Vec<u32>,
+    /// Each pid's start time (clock ticks since boot): a pid seen later with another start time
+    /// is a different process and is never signalled.
+    #[serde(default)]
+    pub starts: Vec<u64>,
     pub at: String,
+}
+
+/// When a process started, in clock ticks since boot (field 22 of /proc/PID/stat).
+pub fn start_time(pid: u32) -> Option<u64> {
+    let stat = sys::read(&format!("/proc/{pid}/stat"))?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+/// Signal a recorded process only if it is still the one recorded.
+pub fn signal_same(pid: u32, start: Option<u64>, sig: rustix::process::Signal) -> bool {
+    match start {
+        Some(t) if start_time(pid) != Some(t) => false,
+        _ => signal(pid, sig),
+    }
 }
 
 pub fn frozen(state: &Path) -> Vec<Frozen> {
@@ -1401,8 +1424,8 @@ fn freeze(cfg: &Config, state: &Path, agent_pid: u32, pid: Option<u32>) -> Resul
                 continue;
             }
             let (e, _) = exe_args(p);
-            let name = e.rsplit('/').next().unwrap_or("");
-            if crate::lockdown::kept_program(name) {
+            // spared only if it really is the system's own: an agent can name a copy sshd
+            if crate::lockdown::really_kept(p, &e) {
                 continue;
             }
             if signal(p, rustix::process::Signal::STOP) {
@@ -1418,6 +1441,10 @@ fn freeze(cfg: &Config, state: &Path, agent_pid: u32, pid: Option<u32>) -> Resul
     list.push(Frozen {
         tool: tool.clone(),
         agent_pid: root,
+        starts: stopped
+            .iter()
+            .map(|p| start_time(*p).unwrap_or(0))
+            .collect(),
         pids: stopped.clone(),
         at: jiff::Zoned::now().strftime("%F %T %Z").to_string(),
     });
@@ -1515,6 +1542,15 @@ mod tests {
         for ip in ["45.33.32.156", "2001:db8:aa:bc::1", "::ffff:45.33.32.156"] {
             assert!(never_ban_in(&ip.parse().unwrap(), &p).is_none(), "{ip}");
         }
+    }
+
+    #[test]
+    fn a_frozen_pid_reused_later_is_never_signalled() {
+        let me = std::process::id();
+        let t = start_time(me).expect("own start time");
+        // another start time: not the recorded process, nothing sent
+        assert!(!signal_same(me, Some(t + 1), rustix::process::Signal::CONT));
+        assert!(signal_same(me, Some(t), rustix::process::Signal::CONT));
     }
 
     #[test]
