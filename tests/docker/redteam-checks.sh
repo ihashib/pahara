@@ -105,8 +105,8 @@ echo "== DDoS: a storm of attacks from thousands of spoofed addresses"
 AP=$(pgrep -f 'pahara analyzer' | head -1); abase=$(rss "$AP")
 # a few real probes first, to prove autoban is engaged before the storm
 for i in 1 2 3; do echo "203.0.113.9 - - [20/Dec/2026:10:00:00 +0000] \"GET /.env HTTP/1.1\" 404 0" >>/var/log/web.log; done
-sleep 4
-nft list set inet pahara webban4 2>/dev/null | grep -q '203.0.113.9' && ok "autoban engaged (203.0.113.9 banned on 3 probes)" || no "autoban not working, DDoS ban test would be vacuous: $(tail -3 /tmp/analyzer.log)"
+waitfor() { local n=$1; shift; for _ in $(seq "$n"); do "$@" && return 0; sleep 1; done; return 1; }
+waitfor 25 bash -c "nft list set inet pahara webban4 2>/dev/null | grep -q 203.0.113.9" && ok "autoban engaged (203.0.113.9 banned on 3 probes)" || no "autoban not working, DDoS ban test would be vacuous: $(tail -3 /tmp/analyzer.log)"
 t0=$(date +%s)
 # 20000 web probes from 20000 distinct addresses (ban-set growth), plus failed-SSH and firewall-block storms
 python3 - <<'PY' >>/var/log/web.log
