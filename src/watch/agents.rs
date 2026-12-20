@@ -427,12 +427,54 @@ static REDIRECT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
     regex::Regex::new(r#"(?:\d?>>?\|?|<)\s*['"]?([^\s;|&)'"<>]+)"#).unwrap()
 });
 
+/// Shell text without here-document bodies: they are data fed to a program (often code that
+/// mentions paths), not redirects. `<<<` here-strings stay.
+fn without_heredocs(text: &str) -> String {
+    let mut out = String::new();
+    let mut end: Option<String> = None;
+    for line in text.split('\n') {
+        if let Some(e) = &end {
+            if line.trim() == e {
+                end = None;
+            }
+            continue;
+        }
+        let start = line
+            .match_indices("<<")
+            .map(|(i, _)| i)
+            .find(|i| !line[i + 2..].starts_with('<') && (*i == 0 || !line[..*i].ends_with('<')));
+        match start {
+            Some(i) => {
+                let rest = line[i + 2..].trim_start_matches('-').trim_start();
+                let word: String = rest
+                    .trim_start_matches(['\'', '"', '\\'])
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if word.is_empty() {
+                    out.push_str(line);
+                } else {
+                    // keep the rest of the line: `cat <<E > file` still writes to file
+                    let after = rest.trim_start_matches(['\'', '"', '\\'])[word.len()..]
+                        .trim_start_matches(['\'', '"']);
+                    out.push_str(&line[..i]);
+                    out.push_str(after);
+                    end = Some(word);
+                }
+            }
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// What a command touches: for a shell, its redirect targets (the programs it starts are
 /// recorded with their own arguments); for a search tool, its paths without the pattern; for
 /// anything else, its arguments.
 fn operands(b: &str, args: &[String]) -> (Vec<String>, bool) {
     if SHELLS.contains(&b) {
-        let text = args.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
+        let text = without_heredocs(&args.iter().skip(1).cloned().collect::<Vec<_>>().join(" "));
         let targets = REDIRECT
             .captures_iter(&text)
             .map(|c| c[1].to_string())
@@ -522,9 +564,24 @@ pub fn judge(
             )
         }
     };
+    // looking at pahara's or the audit system's files changes nothing (and root-only ones can't be
+    // read anyway): an alert. Anything else touching them stops the agent.
+    let looks = [
+        "ls", "cat", "stat", "head", "tail", "less", "more", "grep", "rg", "file", "wc", "du",
+        "tree", "readlink", "realpath", "test", "[", "diff",
+    ]
+    .contains(&b)
+        || (b == "find"
+            && !args
+                .iter()
+                .any(|a| a == "-delete" || a.starts_with("-exec")));
     for o in &ops {
         if PAHARA.is_match(o) {
-            return Some(Verdict::Freeze(format!("touched pahara's files ({o})")));
+            return Some(if looks && !shell {
+                Verdict::Alert(format!("looked at pahara's files ({o})"))
+            } else {
+                Verdict::Freeze(format!("touched pahara's files ({o})"))
+            });
         }
         if let Some(m) = CREDENTIAL
             .find_iter(o)
@@ -714,7 +771,11 @@ mod tests {
                 &["tee", "-a", "/home/hash/.ssh/authorized_keys"],
             ),
             ("/usr/bin/pahara", &["pahara", "owners", "add", "eve"]),
-            ("/usr/bin/ls", &["ls", "/var/lib/pahara"]),
+            ("/usr/bin/rm", &["rm", "/etc/audit/rules.d/pahara.rules"]),
+            (
+                "/usr/bin/bash",
+                &["bash", "-c", "echo x > /etc/audit/rules.d/z.rules"],
+            ),
             ("/usr/sbin/auditctl", &["auditctl", "-D"]),
             ("/usr/bin/cat", &["cat", "/home/hash/personal/okkho/.env"]),
         ] {
@@ -724,6 +785,25 @@ mod tests {
             j("/usr/bin/rm", &["rm", "-rf", "/home/hash/personal/okkho"]),
             Some(Verdict::Alert(_))
         ));
+        // a here-document is data (a script being written), not a redirect
+        let heredoc =
+            "python3 - <<'E'\nrules = 'echo x > /etc/audit/rules.d/z.rules'\nE\ncargo test";
+        assert_eq!(j("/usr/bin/bash", &["bash", "-c", heredoc]), None);
+        let real = "cat <<E > /etc/audit/rules.d/z.rules\n-w /x\nE";
+        assert!(frozen(j("/usr/bin/bash", &["bash", "-c", real])));
+        assert_eq!(without_heredocs("cat <<< 'a > b'"), "cat <<< 'a > b'\n");
+        // looking (how my own status checks got frozen): an alert, not a freeze
+        for (e, a) in [
+            ("/usr/bin/ls", &["ls", "-la", "/etc/audit/rules.d/"][..]),
+            ("/usr/bin/cat", &["cat", "/etc/pahara/config.toml"]),
+            ("/usr/bin/find", &["find", "/var/lib/pahara", "-name", "x"]),
+        ] {
+            assert!(matches!(j(e, a), Some(Verdict::Alert(_))), "{a:?}");
+        }
+        assert!(frozen(j(
+            "/usr/bin/find",
+            &["find", "/var/lib/pahara", "-delete"]
+        )));
     }
 
     #[test]
