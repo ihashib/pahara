@@ -51,6 +51,11 @@ jobs:
           docker run --rm --cap-add NET_ADMIN --cap-add SYS_PTRACE --memory 768m \
             -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/respond-checks.sh:/opt/t.sh:ro" \
             ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
+      - name: Red team (compromised analyzer abuses the responder; floods, hostile /proc, a DDoS from 20k addresses)
+        run: |
+          docker run --rm --cap-add NET_ADMIN --cap-add SYS_PTRACE --memory 900m \
+            -v "$PWD/target/debug/pahara:/opt/pahara:ro" -v "$PWD/tests/docker/redteam-checks.sh:/opt/t.sh:ro" \
+            ubuntu@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 /opt/t.sh
   supply-chain:
     runs-on: ubuntu-24.04
     steps:
