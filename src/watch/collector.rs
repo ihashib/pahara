@@ -869,7 +869,7 @@ pub fn tcp_peer(table: &str, inodes: &[String]) -> Option<(String, bool)> {
         .collect();
     let row = rows
         .iter()
-        .find(|w| inodes.contains(&w[9].to_string()) && w[3] == "01")?;
+        .find(|w| inodes.contains(&w[9].to_string()) && (w[3] == "01" || w[3] == "08"))?;
     let (ip, p) = row[2].rsplit_once(':')?;
     let ip = hex_ip(ip)?;
     if ip.is_loopback() {
@@ -1120,6 +1120,15 @@ mod tests {
         assert_eq!(
             tcp_peer(t, &s(&["3000"])),
             Some(("192.168.1.11:50000".into(), false))
+        );
+        // the far end hung up (CLOSE_WAIT) but the shell still holds the connection: still seen
+        let closing = t.replace(
+            "0A01A8C0:115C 01 00000000:00000000 00:00000000 00000000  1000",
+            "0A01A8C0:115C 08 00000000:00000000 00:00000000 00000000  1000",
+        );
+        assert_eq!(
+            tcp_peer(&closing, &s(&["2000"])),
+            Some(("192.168.1.10:4444".into(), true))
         );
         // loopback and unknown sockets: nothing
         assert_eq!(tcp_peer(t, &s(&["4000"])), None);
