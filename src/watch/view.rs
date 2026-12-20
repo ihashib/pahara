@@ -20,7 +20,9 @@ fn parse(line: &str) -> Option<Entry> {
     let stamp = w.next()?;
     let rest = w.next()?.trim_start();
     let rest = rest.strip_prefix("ALERT")?.trim_start();
-    let (time, zone) = stamp.split_at(stamp.len().min(8));
+    // HH:MM:SS then the offset; split on a char boundary so a corrupt line can't panic
+    let cut = stamp.char_indices().nth(8).map_or(stamp.len(), |(i, _)| i);
+    let (time, zone) = stamp.split_at(cut);
     let (body, id) = match rest.rsplit_once(" [id ") {
         Some((b, i)) => (b, i.trim_end_matches(']').to_string()),
         None => (rest, String::new()),
@@ -182,6 +184,23 @@ mod tests {
         assert!(l.contains("15:08") && l.contains("id fa6baef6"), "{l}");
         assert!(!l.contains("veth"), "{l}");
         assert_eq!(list(LOG, 1, 100).matches(" id ").count(), 1);
+    }
+
+    #[test]
+    fn a_corrupt_line_cannot_panic_the_parser() {
+        // a stamp whose byte 8 is inside a multibyte char (found by fuzzing), and other junk
+        for bad in [
+            "777/ ?\u{fffd}x ALERT attack: x [id 00000000]",
+            "d t ALERT",
+            "x",
+            "\u{fffd}\u{fffd}\u{fffd} \u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd} ALERT c: \u{fffd} [id zzzz]",
+            "2026-12-18 01:01:35+06:00  ALERT     attack: rm   [x]",
+        ] {
+            let _ = list(bad, 30, 100);
+            let _ = list(bad, 1, 40);
+            let _ = one(bad, "00000000");
+            let _ = one(bad, "\u{fffd}");
+        }
     }
 
     #[test]

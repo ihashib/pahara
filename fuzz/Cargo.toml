@@ -53,3 +53,21 @@ name = "cert_der"
 path = "fuzz_targets/cert_der.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "agent_cmd"
+path = "fuzz_targets/agent_cmd.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tcp_table"
+path = "fuzz_targets/tcp_table.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "alerts_view"
+path = "fuzz_targets/alerts_view.rs"
+test = false
+doc = false

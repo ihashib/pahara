@@ -90,7 +90,7 @@ jobs:
       - name: Fuzz
         run: |
           cd fuzz
-          for t in audit_records journal ipc_message settings responder_request cert_der; do
+          for t in audit_records journal ipc_message settings responder_request cert_der agent_cmd tcp_table alerts_view; do
             cargo +nightly-2026-11-10 fuzz run "$t" -- -max_total_time=120 -rss_limit_mb=1024
           done
   package:
