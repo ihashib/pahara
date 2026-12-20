@@ -5,6 +5,10 @@ cd "$(dirname "$0")/../.."
 target=${1:?target triple}
 case ${target%%-*} in x86_64) darch=amd64 ;; aarch64) darch=arm64 ;; *) echo "unknown arch"; exit 1 ;; esac
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); dver=${version/-/\~}
+# dev builds: the commit's time and hash, so each one installs over the last (0.1.0~dev+202612200540.4f198da)
+case $version in *-*)
+  dver="$dver+$(git -c safe.directory='*' log -1 --format=%cd.%h --date=format:%Y%m%d%H%M)" ;;
+esac
 root=dist/deb-$darch; rm -rf "$root"
 install -D -m 755 "target/$target/release/pahara" "$root/usr/bin/pahara"
 install -d "$root/usr/lib/systemd/system" "$root/usr/lib/sysusers.d" "$root/usr/lib/tmpfiles.d" "$root/usr/share/pahara/audit" "$root/usr/share/doc/pahara" "$root/DEBIAN"
