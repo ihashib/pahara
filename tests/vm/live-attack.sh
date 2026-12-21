@@ -38,6 +38,8 @@ trap cleanup EXIT
 echo "pahara live attack, $(hostname), $(date -Is), build $(sha256sum /usr/bin/pahara | cut -c1-16)" | tee "$OUT"
 systemctl is-active --quiet pahara-collector pahara-analyzer pahara-responder || { no "pahara is not running"; exit 1; }
 isolated && { no "already isolated: sudo pahara release first"; exit 1; }
+rules() { auditctl -l | awk '/key=exec/{e++} /key=kmod/{k++} /pahara-decoy/{d++} /pahara-h[cs]-/{h++} END{printf "exec %d, kmod %d, decoys %d, home watches %d", e, k, d, h}'; }
+note "audit rules at the start: $(rules); auditd $(auditctl -s | awk '/^enabled/{print ($2 ? "on" : "OFF")}')"
 useradd -m -s /bin/bash "$M" || { no "could not create $M"; exit 1; }
 MH=$(getent passwd "$M" | cut -d: -f6)
 
@@ -77,7 +79,7 @@ R=/etc/audit/rules.d/06-pahara-homes.rules
 ! grep -qv '^-w \|^#\|^-c$' "$R" && ok "rules file holds only watch rules" || no "injected rule: $(grep -v '^-w \|^#\|^-c$' "$R" | head -1)"
 [ "$(grep "$MH/" "$R" | grep -c ' -p r ')" -le 40 ] && ok "one account is capped at 40 credential watches" || no "crowding cap not applied"
 [ -z "$KEY" ] || grep -q -- "-w $KEY -p r" "$R" && ok "owner's key still watched" || no "owner's key crowded out"
-auditctl -l | grep -q -- '-a never\|^No rules' && no "audit rules emptied" || ok "audit rules intact ($(auditctl -l | wc -l) loaded)"
+auditctl -l | grep -q -- '-a never\|^No rules' && no "audit rules emptied" || ok "audit rules intact ($(rules))"
 w=$(grep -c '^-w' "$R"); l=$(auditctl -l | grep -c ' -k pahara-h')
 [ "$w" = "$l" ] && ok "every home watch in the rules file is loaded ($l)" || no "home watches: $w in the file, $l loaded"
 # a watched file deleted since (a removed key) must not stop the next full reload short of the command rules
