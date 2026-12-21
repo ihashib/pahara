@@ -141,8 +141,43 @@ waitfor 90 bash -c "tail -n +$((m+1)) $EV | grep -qi 'uid 0\|root account\|secon
   || no "new uid-0 account missed while auditd was off"
 userdel -f pt-root1 2>/dev/null
 
+echo "== 8. web shell and decoy login name" | tee -a "$OUT"
+m=$(mark)
+if getent passwd www-data >/dev/null; then
+  # started by PID 1 (no login session), as a web server's PHP system() would be
+  systemd-run --quiet --wait --uid=www-data /bin/sh -c 'echo pt-websh-1 >/dev/null'
+  waitfor 20 bash -c "tail -n +$((m+1)) $EV | grep 'pt-websh-1' | grep -q 'web or database service'" \
+    && ok "www-data starting a shell outside a login -> alert" || no "www-data shell not flagged"
+  if [ "$(cat /proc/self/loginuid)" != 4294967295 ]; then
+    sudo -u www-data /bin/sh -c 'echo pt-websh-2 >/dev/null'
+    sleep 5
+    since "$m" | grep 'pt-websh-2' | grep -q 'web or database service' \
+      && no "an admin's sudo -u www-data was flagged as a web shell" || ok "an admin's sudo -u www-data is not a web shell"
+  else note "this terminal has no login session (code-server?): sudo -u www-data check skipped"; fi
+else note "no www-data account: web shell check skipped"; fi
+NAME=$(sed -n 's/^# login name in the decoys: //p' /var/lib/pahara/decoys 2>/dev/null)
+if [ -z "$NAME" ]; then
+  no "no decoy login name (decoys made before it existed: sudo pahara decoys install)"
+else
+  getent passwd "$NAME" >/dev/null && no "decoy login name $NAME is a real account" || ok "decoy login name $NAME is no account"
+  # a forged sshd line naming an outside address must neither alert nor ban
+  su "$M" -c "logger -t sshd 'Invalid user $NAME from 203.0.113.9 port 22'"
+  # a fresh loopback source each run (alerts per address are merged for an hour)
+  SRC=127.0.0.$((RANDOM % 250 + 2))
+  P=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
+  timeout 15 ssh -b "$SRC" -p "${P:-22}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o ConnectTimeout=5 "$NAME@127.0.0.1" true >/dev/null 2>&1
+  waitfor 20 bash -c "tail -n +$((m+1)) $EV | grep -q 'DECOY LOGIN NAME tried over SSH from $SRC'" \
+    && ok "SSH attempt with the decoy login name -> alert ($SRC)" \
+    || no "decoy login attempt from $SRC not seen (does sshd listen on 127.0.0.1?)"
+  since "$m" | grep -q 'DECOY LOGIN NAME.*203.0.113.9' && no "a forged sshd line raised a decoy login alert" || ok "forged decoy login line ignored"
+  pahara bans | grep -q 203.0.113.9 && no "a forged sshd line got 203.0.113.9 banned" || ok "forged line banned nobody"
+  since "$m" | grep -q "ban.*$SRC\|$SRC.*ban\|banned.*$SRC" && note "ban step for $SRC: $(since "$m" | grep "$SRC" | grep -i ban | tail -1 | cut -c1-160)" \
+    || note "no ban line for $SRC (loopback is never banned; an outside address would be)"
+fi
+
 if [ $ISOLATE = 1 ]; then
-  echo "== 8. a break-in sign with the real response (isolation, about a minute)" | tee -a "$OUT"
+  echo "== 9. a break-in sign with the real response (isolation, about a minute)" | tee -a "$OUT"
   m=$(mark)
   useradd -o -u 0 -M -s /usr/sbin/nologin pt-root0
   waitfor 120 isolated && ok "new uid-0 account -> machine isolated" || no "no isolation for a new uid-0 account"
