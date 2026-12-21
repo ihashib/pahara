@@ -264,9 +264,10 @@ On every profile, never quieted:
   sign; one on a listening port (a bind shell, an inetd service) alerts.
 - **A shell started by a web or database service** (`alerts.service_users`) outside any login
   session: how a web shell (PHP `system()`) or a database command exploit (Postgres
-  `COPY ... FROM PROGRAM`) runs. Alerts. `sudo -u www-data` and the account's cron jobs don't
-  count. A service that runs shells by design (Postgres `archive_command`, a systemd unit running
-  `sh` as `www-data`): remove its account from the list.
+  `COPY ... FROM PROGRAM`) runs. Alerts. `sudo -u www-data`, the account's cron jobs and PHP's
+  `mail()` (exactly `sh -c "/usr/sbin/sendmail -t -i [-f<address>]"`) don't count. A service
+  that runs shells by design (Postgres `archive_command`, a systemd unit running `sh` as
+  `www-data`): remove its account from the list.
 - **The decoy login name**: decoy files carry a made-up account name, random per machine (shown by
   `pahara decoys list`). An SSH login attempt with it means someone read a decoy, here or from a
   copy taken elsewhere: alert, and the address is banned at once.

@@ -673,6 +673,16 @@ fn serious(why: &str) -> bool {
 
 const SERVICE_SHELL: &str = "shell started by a web or database service";
 const SHELLS: [&str; 7] = ["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash"];
+/// PHP's mail(): `sh -c "<sendmail_path> [-f<sender>]"`. Exact, one sender token of address
+/// characters only: anything more (sendmail's -X writes files) is not mail.
+static PHP_MAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^/usr/(?:s?bin|lib)/sendmail -t -i(?: -f'?[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+'?)?$")
+        .unwrap()
+});
+
+fn php_mail(args: &[String]) -> bool {
+    args.len() == 3 && args[1] == "-c" && PHP_MAIL.is_match(&args[2])
+}
 
 /// Only rotated or archived logs (sysstat sa files, logrotate .N/.gz copies), no live log.
 static ROTATED_LOG: LazyLock<Regex> = LazyLock::new(|| {
@@ -1204,6 +1214,7 @@ impl ExecWatch {
             || (base(&exe) == "busybox" && SHELLS.contains(&base(&args[0]).as_str()));
         if by_service
             && shell
+            && !php_mail(&args)
             && [ev.get("uid"), ev.get("euid")]
                 .into_iter()
                 .any(|u| u.is_some() && self.service_users.contains(&self.name(u)))
@@ -2173,6 +2184,34 @@ mod tests {
             matches!(&f[..], [Find::Alert { cat: "command", .. }]),
             "{f:?}"
         );
+        // PHP mail(): exactly sendmail, maybe one sender; anything more still alerts
+        let mut mail = |n: u32, cmd: &str| {
+            let e = format!("argc=3 a0={} a1={} a2={}", hex("sh"), hex("-c"), hex(cmd));
+            exec(&mut w, n, &rec(33, "4294967295", "/usr/bin/dash"), &e)
+        };
+        for (n, ok) in [
+            "/usr/sbin/sendmail -t -i",
+            "/usr/sbin/sendmail -t -i -fwordpress@example.com",
+            "/usr/sbin/sendmail -t -i -f'shop@example.com'",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(!alerted(&mail(10 + n as u32, ok)), "{ok}");
+        }
+        for (n, bad) in [
+            "/usr/sbin/sendmail -t -i -X/var/www/html/x.php -fa@b.c",
+            "/usr/sbin/sendmail -t -i -fa@b.c -X/tmp/x",
+            "/usr/sbin/sendmail -t -i; id",
+            "/usr/sbin/sendmail -t -i -fa@b.c$(id)",
+            "/tmp/sendmail -t -i",
+            "/usr/sbin/sendmail -t -i\nid",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(service_shell(&mail(20 + n as u32, bad)), "{bad}");
+        }
     }
 
     #[test]
