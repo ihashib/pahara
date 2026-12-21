@@ -63,6 +63,32 @@ fn rnd(n: usize) -> String {
         .collect()
 }
 
+/// A made-up account name for the decoys: plausible, random per machine, and no account here, so
+/// any login attempt with it comes from someone who read a decoy.
+fn login_name() -> String {
+    const PREFIX: [&str; 5] = ["deploy", "backup", "ci", "ops", "sync"];
+    const A: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let taken: Vec<String> = sys::read_capped(Path::new("/etc/passwd"), 4 << 20)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split(':').next().map(String::from))
+        .collect();
+    loop {
+        let r = random_bytes(5);
+        let name = format!(
+            "{}{}",
+            PREFIX[r[0] as usize % PREFIX.len()],
+            r[1..]
+                .iter()
+                .map(|b| A[*b as usize % A.len()] as char)
+                .collect::<String>()
+        );
+        if !taken.contains(&name) {
+            return name;
+        }
+    }
+}
+
 fn shuffle<T>(v: &mut [T]) {
     let r = random_bytes(v.len() * 4);
     for i in (1..v.len()).rev() {
@@ -71,8 +97,8 @@ fn shuffle<T>(v: &mut [T]) {
     }
 }
 
-/// Plausible fake content based on the file name.
-pub fn fake(path: &str) -> String {
+/// Plausible fake content based on the file name; `login` is the decoy account name.
+pub fn fake(path: &str, login: &str) -> String {
     let f = path.rsplit('/').next().unwrap_or(path);
     if f.contains("id_") || f.contains("key") {
         let mut s = "-----BEGIN OPENSSH PRIVATE KEY-----\n".to_string();
@@ -91,12 +117,12 @@ pub fn fake(path: &str) -> String {
     }
     if f.contains("cnf") {
         return format!(
-            "[client]\nuser=root\npassword={}\nhost=db-backup.internal\n",
+            "[client]\nuser={login}\npassword={}\nhost=db-backup.internal\n",
             rnd(20)
         );
     }
     if f.contains("pgpass") {
-        return format!("db-backup.internal:5432:*:postgres:{}\n", rnd(22));
+        return format!("db-backup.internal:5432:*:{login}:{}\n", rnd(22));
     }
     if path.contains("kube") {
         return format!(
@@ -120,11 +146,12 @@ pub fn fake(path: &str) -> String {
         );
     }
     format!(
-        "AWS_ACCESS_KEY_ID=AKIA{}\nAWS_SECRET_ACCESS_KEY={}\nDATABASE_URL=postgres://admin:{}@db-backup.internal:5432/prod\nSTRIPE_SECRET_KEY=sk_live_{}\n",
+        "AWS_ACCESS_KEY_ID=AKIA{}\nAWS_SECRET_ACCESS_KEY={}\nDATABASE_URL=postgres://admin:{}@db-backup.internal:5432/prod\nSTRIPE_SECRET_KEY=sk_live_{}\nDEPLOY_SSH_USER={login}\nDEPLOY_SSH_PASSWORD={}\n",
         rnd(16).to_uppercase(),
         rnd(40),
         rnd(18),
-        rnd(32)
+        rnd(32),
+        rnd(16)
     )
 }
 
@@ -349,9 +376,10 @@ pub fn install(cfg: &Config, state: &Path) -> Result<Vec<String>> {
     let mut made = vec![];
     let mut sums = String::new();
     let mut dirs = String::new();
+    let login = login_name();
     for (path, uid) in choose(cfg) {
         let p = PathBuf::from(&path);
-        let body = fake(&path);
+        let body = fake(&path, &login);
         // backdate 60..360 days
         let days = 60 + u32::from(random_bytes(1)[0]) % 300;
         // Ok(true) created, Ok(false) something already there (never overwritten)
@@ -395,11 +423,12 @@ pub fn install(cfg: &Config, state: &Path) -> Result<Vec<String>> {
             Err(e) => eprintln!("decoy skipped: {path}: {e:#}"),
         }
     }
-    let map: String = made
-        .iter()
-        .enumerate()
-        .map(|(i, (p, uid))| format!("{KEY_PREFIX}{} {uid} {p}\n", i + 1))
-        .collect();
+    let map: String = format!("{LOGIN_LINE}{login}\n")
+        + &made
+            .iter()
+            .enumerate()
+            .map(|(i, (p, uid))| format!("{KEY_PREFIX}{} {uid} {p}\n", i + 1))
+            .collect::<String>();
     crate::fsutil::write_atomic_group(
         &state.join("decoys"),
         map.as_bytes(),
@@ -492,11 +521,28 @@ pub fn remove(state: &Path) -> Result<Vec<String>> {
     Ok(gone)
 }
 
-/// Decoy map: "key uid path" lines (old maps: "key path", owner root).
+/// First line of the decoy map: the decoy login name.
+const LOGIN_LINE: &str = "# login name in the decoys: ";
+
+/// The decoy login name from the map (none in maps made before it existed).
+pub fn read_login(path: &Path) -> Option<String> {
+    sys::read_capped(path, 1 << 20)?
+        .lines()
+        .find_map(|l| l.strip_prefix(LOGIN_LINE))
+        .filter(|n| {
+            (2..=32).contains(&n.len())
+                && n.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        .map(String::from)
+}
+
+/// Decoy map: "key uid path" lines (old maps: "key path", owner root); '#' lines are not decoys.
 pub fn read_map(path: &Path) -> Vec<(String, u32, String)> {
     sys::read_capped(path, 1 << 20)
         .unwrap_or_default()
         .lines()
+        .filter(|l| !l.starts_with('#'))
         .filter_map(|l| {
             let (key, rest) = l.split_once(' ')?;
             match rest.split_once(' ') {
@@ -515,10 +561,45 @@ mod tests {
 
     #[test]
     fn fakes_look_like_their_names() {
+        let fake = |p: &str| super::fake(p, "deployk3x9");
         assert!(fake("/root/.ssh/id_rsa.old").starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
         assert!(fake("/var/backups/mysql-root.cnf").contains("[client]"));
         assert!(fake("/var/backups/.env.production").contains("AWS_ACCESS_KEY_ID=AKIA"));
         assert_ne!(fake("/x/.env"), fake("/x/.env"), "random each time");
+        // the decoy login name is planted where a login would be
+        for p in [
+            "/var/backups/mysql-root.cnf",
+            "/var/backups/.pgpass.old",
+            "/srv/.env.bak",
+            "/root/notes/passwords.txt",
+        ] {
+            assert!(fake(p).contains("deployk3x9"), "{p}");
+        }
+    }
+
+    #[test]
+    fn the_login_name_is_random_and_kept_out_of_the_map() {
+        let a = login_name();
+        assert_ne!(a, login_name());
+        assert!(
+            a.len() >= 6
+                && a.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        );
+        let f = std::env::temp_dir().join(format!("pahara-decoymap-{}", std::process::id()));
+        std::fs::write(
+            &f,
+            format!("{LOGIN_LINE}{a}\n{KEY_PREFIX}1 0 /srv/.env.bak\n"),
+        )
+        .unwrap();
+        assert_eq!(read_login(&f).as_deref(), Some(a.as_str()));
+        assert_eq!(read_map(&f).len(), 1);
+        // a map from before the name existed, or a bad name
+        std::fs::write(&f, format!("{KEY_PREFIX}1 0 /srv/.env.bak\n")).unwrap();
+        assert_eq!(read_login(&f), None);
+        std::fs::write(&f, format!("{LOGIN_LINE}Root x\n")).unwrap();
+        assert_eq!(read_login(&f), None);
+        let _ = std::fs::remove_file(&f);
     }
 
     #[test]

@@ -116,6 +116,8 @@ struct Analyzer {
     dir: PathBuf,
     tiers: Tiers,
     exec: ExecWatch,
+    /// The made-up account name planted in decoy files.
+    decoy_login: Option<String>,
     saved: Saved,
     key_names: BTreeMap<String, String>,
     usb: String,
@@ -426,6 +428,7 @@ impl Analyzer {
         let mut exec = ExecWatch::default();
         exec.decoy_ignore = cfg.decoys.ignore_exe.clone();
         exec.credential_readers = cfg.agents.credential_readers.clone();
+        exec.service_users = cfg.alerts.service_users.clone();
         exec.home_files = crate::homes::read_map(&o.homes)
             .into_iter()
             .map(|(k, _, p)| (k, p))
@@ -460,6 +463,7 @@ impl Analyzer {
             cfg,
             dir: o.state.clone(),
             exec,
+            decoy_login: crate::decoys::read_login(&o.decoys),
             saved,
             key_names: BTreeMap::new(),
             usb: String::new(),
@@ -505,9 +509,19 @@ impl Analyzer {
     fn handle(&mut self, m: Msg) {
         let finds = match m {
             Msg::Hello { .. } => vec![],
-            Msg::Journal { line } => detect::journal_entry(&line)
-                .map(|e| detect::journal_checked(&e))
-                .unwrap_or_default(),
+            Msg::Journal { line } => match detect::journal_entry(&line) {
+                Some(e) => {
+                    if let Some(ip) = self
+                        .decoy_login
+                        .as_deref()
+                        .and_then(|n| detect::decoy_login(&e, n))
+                    {
+                        self.decoy_login_tried(&ip);
+                    }
+                    detect::journal_checked(&e)
+                }
+                None => vec![],
+            },
             Msg::Kernel { line } => detect::journal_fields(&line)
                 .map(|(_, msg)| detect::kernel(&msg, &mut self.usb, self.cfg.usb.alerts))
                 .unwrap_or_default(),
@@ -1485,6 +1499,23 @@ impl Analyzer {
             }
             c.insert(id[..12].to_string(), name.chars().take(64).collect());
         }
+    }
+
+    /// The decoy login name exists only inside decoy files: whoever tries it has read one.
+    fn decoy_login_tried(&mut self, ip: &str) {
+        if self.cool(&format!("decoy-login.{ip}"), 3600) {
+            self.tiers.alert(
+                "decoy",
+                &format!(
+                    "DECOY LOGIN NAME tried over SSH from {ip}: it appears only inside this machine's decoy files, so whoever tried it has read one (here, or a copy taken elsewhere)"
+                ),
+            );
+        }
+        self.ban(
+            ip,
+            "tried the decoy login name".into(),
+            crate::respond::Scope::All,
+        );
     }
 
     /// Ask the responder to ban an address that crossed a threshold, unless spared.

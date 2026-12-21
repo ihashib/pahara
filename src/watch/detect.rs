@@ -246,6 +246,30 @@ static SSH_FAIL: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// A name that is no account here: (name, address). Lazy name, anchored end, so the address is
+/// sshd's last one; the name is client-chosen and only ever compared whole.
+static INVALID_USER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:Invalid user|Failed \S+ for invalid user|Connection closed by invalid user|Disconnected (?:by|from) invalid user) (.*?) (?:from )?(\S+) port \d+(?: ssh2)?(?: \[preauth\])?$").unwrap()
+});
+
+/// The address that tried the decoy login name over SSH. Only from a genuine sshd line: a forged
+/// one must not get someone else banned.
+pub fn decoy_login(e: &Entry, name: &str) -> Option<String> {
+    if name.is_empty()
+        || !(e.id == "sshd" || e.id == "sshd-session")
+        || !matches!(source(e), Source::Genuine)
+    {
+        return None;
+    }
+    let c = INVALID_USER.captures(&e.msg)?;
+    if &c[1] != name {
+        return None;
+    }
+    c[2].parse::<std::net::IpAddr>()
+        .ok()
+        .map(|ip| ip.to_canonical().to_string())
+}
+
 pub fn journal(id: &str, m: &str) -> Vec<Find> {
     let sshd = id == "sshd" || id == "sshd-session";
     if sshd && let Some(c) = ACCEPTED.captures(m) {
@@ -555,7 +579,13 @@ const HIGH_TOOLS: [&str; 18] = [
 
 /// Inside a container these concern the container's own files and accounts: still alerts, but
 /// rate-limited.
-const CONTAINER_LOCAL: [&str; 3] = ["new admin account", "reading password hashes", "setuid bit"];
+const CONTAINER_LOCAL: [&str; 4] = [
+    "new admin account",
+    "reading password hashes",
+    "setuid bit",
+    // entrypoint scripts often run as www-data
+    SERVICE_SHELL,
+];
 
 /// Rules about one program, matched only against the program that actually ran (see `ran_as`).
 const PROGRAM_RULES: [&str; 8] = [
@@ -610,9 +640,13 @@ fn serious(why: &str) -> bool {
             "writing a login or root file by hand",
             "library injection",
             "malicious cron",
+            SERVICE_SHELL,
         ]
         .contains(&why)
 }
+
+const SERVICE_SHELL: &str = "shell started by a web or database service";
+const SHELLS: [&str; 7] = ["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash"];
 
 /// Only rotated or archived logs (sysstat sa files, logrotate .N/.gz copies), no live log.
 static ROTATED_LOG: LazyLock<Regex> = LazyLock::new(|| {
@@ -741,6 +775,8 @@ pub struct ExecWatch {
     pub home_map_read: Option<std::time::Instant>,
     /// Programs allowed to read credential files (full paths), besides each file's own tools.
     pub credential_readers: Vec<String>,
+    /// Web and database service accounts (`alerts.service_users`).
+    pub service_users: Vec<String>,
 }
 
 impl ExecWatch {
@@ -1131,12 +1167,25 @@ impl ExecWatch {
         {
             why.push("reverse shell".into());
         }
-        // a service clearing out already-rotated logs is housekeeping; a person doing it, or
-        // emptying a live log, still counts
         let by_service = matches!(
             ev.get("auid").map(String::as_str),
             None | Some("4294967295") | Some("-1")
         );
+        // a web or database service running a shell (PHP system(), Postgres COPY FROM PROGRAM):
+        // the kernel-reported exe and uid decide; a login session (sudo -u, cron) doesn't count
+        let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+        let shell = SHELLS.contains(&base(&exe).as_str())
+            || (base(&exe) == "busybox" && SHELLS.contains(&base(&args[0]).as_str()));
+        if by_service
+            && shell
+            && [ev.get("uid"), ev.get("euid")]
+                .into_iter()
+                .any(|u| u.is_some() && self.service_users.contains(&self.name(u)))
+        {
+            why.push(SERVICE_SHELL.into());
+        }
+        // a service clearing out already-rotated logs is housekeeping; a person doing it, or
+        // emptying a live log, still counts
         if by_service && why.iter().any(|w| w == "wiping logs") && ROTATED_LOG.is_match(&cmd) {
             why.retain(|w| w != "wiping logs");
         }
@@ -1929,6 +1978,143 @@ mod tests {
             vec![Find::SshFail {
                 ip: "45.1.2.6".into()
             }]
+        );
+    }
+
+    #[test]
+    fn the_decoy_login_name() {
+        let e = |id: &str, uid: u32, msg: &str| Entry {
+            id: id.into(),
+            msg: msg.into(),
+            uid: Some(uid),
+            comm: String::new(),
+        };
+        let n = "deployk3x9";
+        for (m, ip) in [
+            (
+                "Invalid user deployk3x9 from 45.1.2.3 port 5000",
+                "45.1.2.3",
+            ),
+            (
+                "Failed password for invalid user deployk3x9 from ::ffff:45.1.2.4 port 22 ssh2",
+                "45.1.2.4",
+            ),
+            (
+                "Connection closed by invalid user deployk3x9 45.1.2.5 port 1 [preauth]",
+                "45.1.2.5",
+            ),
+            (
+                "Disconnected from invalid user deployk3x9 45.1.2.6 port 1 [preauth]",
+                "45.1.2.6",
+            ),
+        ] {
+            assert_eq!(decoy_login(&e("sshd", 0, m), n).as_deref(), Some(ip), "{m}");
+        }
+        assert_eq!(
+            decoy_login(
+                &e(
+                    "sshd-session",
+                    0,
+                    "Invalid user deployk3x9 from 45.1.2.3 port 5"
+                ),
+                n
+            )
+            .as_deref(),
+            Some("45.1.2.3")
+        );
+        for (id, uid, m) in [
+            // the address is sshd's last one: a name can't name someone else's to get it banned
+            (
+                "sshd",
+                0,
+                "Invalid user deployk3x9 from 10.0.0.1 port 22 from 45.1.2.7 port 9",
+            ),
+            ("sshd", 0, "Invalid user admin from 45.1.2.3 port 5000"),
+            (
+                "sshd",
+                0,
+                "Invalid user xdeployk3x9 from 45.1.2.3 port 5000",
+            ),
+            // forged: sshd logs as root
+            (
+                "sshd",
+                1000,
+                "Invalid user deployk3x9 from 45.1.2.3 port 5000",
+            ),
+            (
+                "myapp",
+                0,
+                "Invalid user deployk3x9 from 45.1.2.3 port 5000",
+            ),
+        ] {
+            assert_eq!(decoy_login(&e(id, uid, m), n), None, "{id} {uid} {m}");
+        }
+        assert_eq!(
+            decoy_login(&e("sshd", 0, "Invalid user  from 45.1.2.3 port 5"), ""),
+            None
+        );
+    }
+
+    #[test]
+    fn a_service_account_starting_a_shell() {
+        let mut w = ExecWatch {
+            service_users: vec!["www-data".into(), "postgres".into()],
+            ..Default::default()
+        };
+        w.users.insert(33, "www-data".into());
+        w.users.insert(1000, "hash".into());
+        let rec = |uid: u32, auid: &str, exe: &str| {
+            format!("pid=9 ppid=8 auid={auid} uid={uid} euid={uid} tty=(none) exe=\"{exe}\"")
+        };
+        let service_shell = |f: &[Find]| matches!(f, [Find::Alert { cat: "attack", text }] if text.contains(SERVICE_SHELL));
+        // PHP system("id") under php-fpm
+        let f = exec(
+            &mut w,
+            1,
+            &rec(33, "4294967295", "/usr/bin/dash"),
+            &argv("sh -c id"),
+        );
+        assert!(service_shell(&f), "{f:?}");
+        let f = exec(
+            &mut w,
+            2,
+            &rec(33, "4294967295", "/bin/busybox"),
+            &argv("sh -c id"),
+        );
+        assert!(service_shell(&f), "{f:?}");
+        // an admin's sudo -u www-data, or www-data's cron job: a login session
+        assert!(!alerted(&exec(
+            &mut w,
+            3,
+            &rec(33, "1000", "/usr/bin/dash"),
+            &argv("sh -c id")
+        )));
+        // not a shell, or not a service account
+        assert!(!alerted(&exec(
+            &mut w,
+            4,
+            &rec(33, "4294967295", "/usr/bin/convert"),
+            &argv("convert a.png b.jpg")
+        )));
+        assert!(!alerted(&exec(
+            &mut w,
+            5,
+            &rec(1000, "4294967295", "/usr/bin/dash"),
+            &argv("sh -c id")
+        )));
+        // inside a container (entrypoint scripts): rate-limited
+        let f = exec(
+            &mut w,
+            6,
+            &format!(
+                "{} pahara_ctr=3f2a9c1be0d8",
+                rec(33, "4294967295", "/usr/bin/dash")
+            ),
+            &argv("sh -c id"),
+        );
+        assert!(
+            matches!(&f[..], [Find::Alert { cat: "command", .. }]),
+            "{f:?}"
         );
     }
 

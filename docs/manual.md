@@ -262,6 +262,14 @@ On every profile, never quieted:
 - **Programs with no file** (loaded into memory, or deleted after starting): alert.
 - **A shell on a network connection**: one that connected out (a reverse shell) is a break-in
   sign; one on a listening port (a bind shell, an inetd service) alerts.
+- **A shell started by a web or database service** (`alerts.service_users`) outside any login
+  session: how a web shell (PHP `system()`) or a database command exploit (Postgres
+  `COPY ... FROM PROGRAM`) runs. Alerts. `sudo -u www-data` and the account's cron jobs don't
+  count. A service that runs shells by design (Postgres `archive_command`, a systemd unit running
+  `sh` as `www-data`): remove its account from the list.
+- **The decoy login name**: decoy files carry a made-up account name, random per machine (shown by
+  `pahara decoys list`). An SSH login attempt with it means someone read a decoy, here or from a
+  copy taken elsewhere: alert, and the address is banned at once.
 
 The watched files are refreshed by setup and by every audit, as keys and profiles come and go.
 
@@ -418,6 +426,7 @@ Re-run `sudo pahara setup` after changing the schedule, decoys or remote logging
 | per_day | 10 | cap per noisy kind |
 | digest_hour | 9 | digest time |
 | known_login_alert | false | alert on every login |
+| service_users | www-data, nginx, postgres, mysql, redis, … | accounts whose shells alert |
 
 ### [response]
 | Key | Default | |

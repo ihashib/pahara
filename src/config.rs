@@ -278,6 +278,9 @@ pub struct Alerts {
     pub digest_hour: u8,
     /// Alert on every login, not just new addresses or keys.
     pub known_login_alert: bool,
+    /// Web and database service accounts: a shell they start outside any login session is how a
+    /// web shell or a database command exploit runs.
+    pub service_users: Vec<String>,
 }
 
 impl Default for Alerts {
@@ -286,6 +289,24 @@ impl Default for Alerts {
             per_day: 10,
             digest_hour: 9,
             known_login_alert: false,
+            service_users: [
+                "www-data",
+                "apache",
+                "nginx",
+                "http",
+                "lighttpd",
+                "caddy",
+                "tomcat",
+                "tomcat9",
+                "tomcat10",
+                "postgres",
+                "mysql",
+                "redis",
+                "mongodb",
+                "elasticsearch",
+            ]
+            .map(String::from)
+            .to_vec(),
         }
     }
 }
