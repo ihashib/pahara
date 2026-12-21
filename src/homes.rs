@@ -224,7 +224,7 @@ pub fn refresh() -> Result<usize> {
         .collect();
     crate::fsutil::write_atomic(
         Path::new(RULES),
-        format!("# pahara: credential reads and startup file writes in home folders (pahara refreshes this)\n{rules}").as_bytes(),
+        format!("# pahara: credential reads and startup file writes in home folders (pahara refreshes this)\n{CONTINUE}{rules}").as_bytes(),
         0o640,
     )?;
     let map: String = now
@@ -238,6 +238,47 @@ pub fn refresh() -> Result<usize> {
         crate::fsutil::gid_of("pahara"),
     )?;
     Ok(now.len())
+}
+
+/// First rule of pahara's generated rules files. `augenrules` loads all of rules.d as one batch and
+/// stops at the first bad line: a watched file deleted since (a removed key or account) would leave
+/// every rule after it unloaded, pahara's command rules included.
+pub const CONTINUE: &str = "-c\n";
+
+/// Load any rule of pahara's base rules (commands, kernel modules) the kernel doesn't have, one at a
+/// time. Returns the rules loaded.
+pub fn reload_base() -> Vec<String> {
+    let Some(text) = sys::read_capped(Path::new(crate::setup::AUDIT_RULES), 1 << 20) else {
+        return vec![];
+    };
+    let listing = run("auditctl", &["-l"], secs(10)).stdout;
+    missing_base(&text, &listing)
+        .into_iter()
+        .filter(|l| {
+            let a: Vec<&str> = l.split_whitespace().collect();
+            run("auditctl", &a, secs(10)).ok
+        })
+        .collect()
+}
+
+/// Syscall rules in `text` with no loaded rule of the same key and arch in `listing`.
+fn missing_base(text: &str, listing: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("-a "))
+        .filter(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let Some(key) = w.iter().position(|x| *x == "-k").and_then(|i| w.get(i + 1)) else {
+                return false;
+            };
+            let arch = w.iter().find(|x| x.starts_with("arch="));
+            !listing.lines().any(|x| {
+                x.split_whitespace().any(|t| t == format!("key={key}"))
+                    && arch.is_none_or(|a| x.split_whitespace().any(|t| t == *a))
+            })
+        })
+        .map(String::from)
+        .collect()
 }
 
 /// Programs whose job is to read this credential file.
@@ -307,6 +348,29 @@ pub fn expected_reader(path: &str, exe: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_base_rules_are_found_by_key_and_arch() {
+        let base = include_str!("../packaging/audit/pahara.rules");
+        let all = "-a always,exit -F arch=b64 -S execve,execveat -F key=exec\n-a always,exit -F arch=b32 -S execve,execveat -F key=exec\n-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -F key=kmod\n-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -F key=kmod\n";
+        assert!(missing_base(base, all).is_empty());
+        // only home watches loaded (augenrules stopped early): all four come back
+        let homes = "-w /home/a/.ssh/id_rsa -p r -k pahara-hc-0123456789abcdef\n";
+        assert_eq!(missing_base(base, homes).len(), 4);
+        // one arch missing
+        let partial: String = all.lines().skip(1).map(|l| format!("{l}\n")).collect();
+        let m = missing_base(base, &partial);
+        assert_eq!(m.len(), 1);
+        assert!(
+            m[0].contains("arch=b64") && m[0].contains("-k exec"),
+            "{m:?}"
+        );
+        // a key that merely starts the same doesn't count
+        assert_eq!(
+            missing_base(base, &all.replace("key=exec", "key=execx")).len(),
+            2
+        );
+    }
 
     #[test]
     fn names_that_could_add_audit_rules_are_never_written() {

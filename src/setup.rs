@@ -16,7 +16,7 @@ const UNITS: [&str; 4] = [
     "pahara-collector.service",
     "pahara-audit.timer",
 ];
-const AUDIT_RULES: &str = "/etc/audit/rules.d/pahara.rules";
+pub const AUDIT_RULES: &str = "/etc/audit/rules.d/pahara.rules";
 const RSYSLOG: &str = "/etc/rsyslog.d/60-pahara.conf";
 
 #[derive(Default)]

@@ -445,10 +445,15 @@ pub fn install(cfg: &Config, state: &Path) -> Result<Vec<String>> {
     if Path::new("/etc/audit/rules.d").is_dir() {
         crate::fsutil::write_atomic(
             Path::new(RULES),
-            format!("# pahara decoy files (pahara decoys install)\n{rules}").as_bytes(),
+            format!(
+                "# pahara decoy files (pahara decoys install)\n{}{rules}",
+                crate::homes::CONTINUE
+            )
+            .as_bytes(),
             0o640,
         )?;
         let _ = run("augenrules", &["--load"], secs(60));
+        crate::homes::reload_base();
     }
     Ok(made.into_iter().map(|(p, _)| p).collect())
 }
@@ -469,6 +474,7 @@ pub fn remove(state: &Path) -> Result<Vec<String>> {
         }
     }
     let _ = run("augenrules", &["--load"], secs(60));
+    crate::homes::reload_base();
     for l in sys::read_capped(&state.join("decoys.sums"), 1 << 20)
         .unwrap_or_default()
         .lines()

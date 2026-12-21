@@ -394,6 +394,16 @@ pub fn run(cfg: &Config, secrets: Option<&Secrets>, state: &Path, mode: Mode) ->
     {
         r.info(format!("home folder watches not refreshed: {e:#}"));
     }
+    // the command and kernel-module rules must stay loaded: put back any that are missing
+    if mode == Mode::Run && sys::has("auditctl") {
+        let back = crate::homes::reload_base();
+        if !back.is_empty() {
+            r.warn(format!(
+                "pahara's audit rules were not loaded (command recording was off) and were loaded again: {}",
+                back.join("; ")
+            ));
+        }
+    }
     base::snapshot_and_compare(&ctx, &mut r);
     if mode == Mode::Accept {
         let changes = ctx.lists.accept_all()?;

@@ -80,6 +80,9 @@ R=/etc/audit/rules.d/06-pahara-homes.rules
 auditctl -l | grep -q -- '-a never\|^No rules' && no "audit rules emptied" || ok "audit rules intact ($(auditctl -l | wc -l) loaded)"
 w=$(grep -c '^-w' "$R"); l=$(auditctl -l | grep -c ' -k pahara-h')
 [ "$w" = "$l" ] && ok "every home watch in the rules file is loaded ($l)" || no "home watches: $w in the file, $l loaded"
+# a watched file deleted since (a removed key) must not stop the next full reload short of the command rules
+rm -f "$MH/.ssh/id_7"; augenrules --load >/dev/null 2>&1
+auditctl -l | grep -q 'key=exec' && ok "command rules survive a reload with a stale watch" || no "a stale home watch left the command rules unloaded"
 
 echo "== 4. a fake agent (malware calling itself claude)" | tee -a "$OUT"
 m=$(mark)
