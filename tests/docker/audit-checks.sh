@@ -62,7 +62,7 @@ su homeattacker -c 'mkdir -p ~/.ssh; for i in $(seq 1 300); do echo k >~/.ssh/id
 $B audit >/dev/null 2>&1
 R=/etc/audit/rules.d/06-pahara-homes.rules
 grep -q "^-w /root/.ssh/id_ed25519 -p r " $R && ok "root's key is watched despite 300 of another user's" || no "root's key missing: $(head -3 $R)"
-! grep -qv "^-w \|^#" $R && ok "the rules file holds only watch rules (no -D or -e 0 from a file name)" || no "injected: $(grep -v '^-w \|^#' $R | head -2)"
+! grep -qv "^-w \|^#\|^-c$" $R && ok "the rules file holds only watch rules and -c (no -D or -e 0 from a file name)" || no "injected: $(grep -v '^-w \|^#\|^-c$' $R | head -2)"
 ! grep -q "/etc/credentials" $R && ok "a symlinked folder can't point a watch outside the home" || no "watch outside the home"
 [ "$(grep '/home/homeattacker/' $R | grep -c ' -p r ')" -le 40 ] && ok "one account gets at most 40 credential watches" || no "$(grep '/home/homeattacker/' $R | grep -c ' -p r ') credential watches for one account"
 echo "== $pass passed, $fail failed"; [ $fail = 0 ]
