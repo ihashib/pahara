@@ -124,8 +124,9 @@ pub fn journal_entry(line: &str) -> Option<Entry> {
 
 /// Programs that log as root: sshd's monitor, logind, login, display managers, root-only account
 /// tools. journald records the sender's real uid, so a line from these with another uid is forged.
-const ROOT_IDS: [&str; 14] = [
+const ROOT_IDS: [&str; 15] = [
     "systemd-journald",
+    "auditd",
     "sshd",
     "sshd-session",
     "useradd",
@@ -362,6 +363,31 @@ pub fn journal(id: &str, m: &str) -> Vec<Find> {
                 )]
             } else {
                 vec![note("system", m)]
+            }
+        }
+        // a full disk (or one an attacker filled) suspends auditd: no commands, credential or decoy
+        // reads are seen until it resumes
+        "auditd" => {
+            let l = m.to_ascii_lowercase();
+            if [
+                "suspend",
+                "no space left",
+                "low on disk space",
+                "disk error",
+            ]
+            .iter()
+            .any(|w| l.contains(w))
+            {
+                vec![alert(
+                    "system",
+                    format!(
+                        "THE AUDIT SYSTEM STOPPED RECORDING (commands, credential and decoy reads go unseen until it resumes; free disk space, then: sudo auditctl --signal resume): {m}"
+                    ),
+                )]
+            } else if l.contains("resum") {
+                vec![note("system", m)]
+            } else {
+                vec![]
             }
         }
         "systemd-logind" if m.starts_with("System is") || m.starts_with("Power key") => {
@@ -1979,6 +2005,37 @@ mod tests {
                 ip: "45.1.2.6".into()
             }]
         );
+    }
+
+    #[test]
+    fn auditd_suspending_is_an_alert() {
+        let e = |uid: u32, msg: &str| Entry {
+            id: "auditd".into(),
+            msg: msg.into(),
+            uid: Some(uid),
+            comm: String::new(),
+        };
+        for m in [
+            "Audit daemon is suspending logging due to no space left on logging partition.",
+            "Audit daemon has no space left on logging partition",
+            "Audit daemon is low on disk space for logging",
+        ] {
+            let f = journal_checked(&e(0, m));
+            assert!(
+                matches!(&f[..], [Find::Alert { cat: "system", text }] if text.contains("STOPPED RECORDING")),
+                "{f:?}"
+            );
+        }
+        assert!(matches!(
+            &journal_checked(&e(0, "Audit daemon is attempting to resume logging."))[..],
+            [Find::Note { .. }]
+        ));
+        assert!(journal_checked(&e(0, "Audit daemon rotating log files")).is_empty());
+        // only root's auditd can say so
+        assert!(matches!(
+            &journal_checked(&e(1000, "Audit daemon is suspending logging"))[..],
+            [Find::Alert { cat: "forgery", .. }]
+        ));
     }
 
     #[test]

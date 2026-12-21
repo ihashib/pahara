@@ -184,6 +184,7 @@ fn journal_args() -> Vec<String> {
         "lightdm",
         "sddm-helper",
         "login",
+        "auditd",
     ];
     let mut a: Vec<String> = ["-f", "-n0", "-q", "-o", "json"].map(String::from).to_vec();
     for (i, id) in ids.iter().enumerate() {

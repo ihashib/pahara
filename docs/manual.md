@@ -578,6 +578,7 @@ with it command and decoy detection).
 | Repeating alert | `sudo pahara ack <id>`, or adjust `alerts.per_day` |
 | Audit flags your own change | `sudo pahara audit --accept` |
 | No decoy or command alerts | auditd not running: `sudo pahara harden --apply auditd`, then `sudo pahara setup` |
+| "The audit system stopped recording" | the disk filled and auditd suspended itself: free space, then `sudo auditctl --signal resume` |
 | Backup tool trips a decoy | add it to `decoys.ignore_exe` |
 | A service shows `failed` | `sudo journalctl -u pahara-analyzer -n 50`; `sudo pahara check-config` |
 | Silence alarm fires, machine up | mail or a push channel is failing: `pahara status`, `test-mail`, `test-notify` |

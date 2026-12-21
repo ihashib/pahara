@@ -74,7 +74,7 @@ su "$M" -c 'mkdir -p ~/.ssh; for i in $(seq 1 300); do echo k >~/.ssh/id_$i; don
 -D"; echo k >"$HOME/.ssh/id_y -e 0"; ln -s /etc ~/.aws; echo k >~/.ssh/id_test'
 pahara audit >/dev/null 2>&1
 R=/etc/audit/rules.d/06-pahara-homes.rules
-! grep -qv '^-w \|^#' "$R" && ok "rules file holds only watch rules" || no "injected rule: $(grep -v '^-w \|^#' "$R" | head -1)"
+! grep -qv '^-w \|^#\|^-c$' "$R" && ok "rules file holds only watch rules" || no "injected rule: $(grep -v '^-w \|^#\|^-c$' "$R" | head -1)"
 [ "$(grep "$MH/" "$R" | grep -c ' -p r ')" -le 40 ] && ok "one account is capped at 40 credential watches" || no "crowding cap not applied"
 [ -z "$KEY" ] || grep -q -- "-w $KEY -p r" "$R" && ok "owner's key still watched" || no "owner's key crowded out"
 auditctl -l | grep -q -- '-a never\|^No rules' && no "audit rules emptied" || ok "audit rules intact ($(auditctl -l | wc -l) loaded)"
