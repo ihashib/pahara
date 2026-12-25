@@ -182,8 +182,19 @@ pub fn report(cfg: Option<&Config>, state: &Path) -> String {
     if let Some(c) = cfg {
         line(&mut o, "email to", c.mail.to.join(", "));
     }
+    // alerts wait 15 s to be batched, up to 10 min in a flood: only an older one means trouble
+    let fresh = |at: &Option<String>| {
+        at.as_deref()
+            .and_then(|a| a.parse::<jiff::Timestamp>().ok())
+            .is_some_and(|t| jiff::Timestamp::now().as_second() - t.as_second() < 15 * 60)
+    };
     match mail_queue(state) {
         (0, _) => line(&mut o, "email", "working (nothing waiting)"),
+        (n, oldest) if fresh(&oldest) => line(
+            &mut o,
+            "email",
+            format!("working ({n} alert(s) being sent)"),
+        ),
         (n, oldest) => line(
             &mut o,
             "email",
