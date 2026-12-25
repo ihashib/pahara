@@ -95,9 +95,13 @@ pub fn targets() -> Vec<(String, u32, PathBuf)> {
         };
         let (c0, s0) = (cred.len(), start.len());
         // a real file inside this home (no symlinked folder leading elsewhere), safe to write down
+        // the folder is resolved, not the file: resolving runs readlink on each part, which the
+        // audit system logs as a read of a watched key (pahara alerting on itself every night)
         let exists = |p: &Path| {
             std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_symlink())
-                && std::fs::canonicalize(p).is_ok_and(|r| r.starts_with(&real_home))
+                && p.parent()
+                    .and_then(|d| std::fs::canonicalize(d).ok())
+                    .is_some_and(|r| r.starts_with(&real_home))
                 && rule_safe(p)
         };
         // private SSH keys: id_* without .pub
