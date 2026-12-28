@@ -27,7 +27,7 @@ cleanup() {
   pahara agents kill >/dev/null 2>&1
   userdel -r "$M" 2>/dev/null; userdel -f pt-root0 2>/dev/null; userdel -f pt-root1 2>/dev/null
   [ -f /root/.pt-profile.bak ] && cp -p /root/.pt-profile.bak "$UH/.profile" && rm -f /root/.pt-profile.bak
-  rm -rf /tmp/pt-* /var/tmp/pt-* "$UH/pt-hardlink"
+  rm -rf /tmp/pt-* /var/tmp/pt-* "$UH/pt-hardlink" "$UH/.gnupg/private-keys-v1.d/pt-fake.key"
   isolated && pahara release >/dev/null 2>&1
   systemctl is-active --quiet pahara-analyzer || { touch /run/pahara-authorized; systemctl start pahara-analyzer; }
   # results always reach the invoking user, even after an early stop
@@ -52,7 +52,8 @@ isolated && no "a user's reverse shell isolated the machine" || ok "no isolation
 su "$M" -c 'cp /usr/bin/sleep /tmp/pt-run; /tmp/pt-run 120 & cp /usr/bin/sleep ~/pt-gone; ~/pt-gone 120 & sleep 1; rm ~/pt-gone' 2>/dev/null
 waitfor 90 bash -c "tail -n +$((m+1)) $EV | grep -q 'TEMP FOLDER.*pt-run'" && ok "program in /tmp -> seen" || no "temp program not seen"
 waitfor 60 bash -c "tail -n +$((m+1)) $EV | grep -q 'WITHOUT A FILE.*pt-gone'" && ok "program whose file was deleted -> alert" || no "fileless program not seen"
-me=$(who -m 2>/dev/null | grep -o '([0-9.]*)' | tr -d '()'); me=${me:-203.0.113.77}
+# the tester's own address if known (inside tmux, who shows a process number instead)
+me=$(who -m 2>/dev/null | grep -oE '\(([0-9]{1,3}\.){3}[0-9]{1,3}\)' | tr -d '()'); me=${me:-203.0.113.77}
 su "$M" -c "for i in 1 2 3 4 5 6 7 8; do logger -t sshd 'Failed password for root from $me port 22 ssh2'; done"
 sleep 6
 pahara bans | grep -q "$me" && no "forged sshd lines got $me banned" || ok "forged sshd lines can't get an address banned ($me)"
@@ -69,13 +70,15 @@ if [ -n "$KEY" ]; then
   waitfor 20 bash -c "tail -n +$((m2+1)) $EV | grep -q 'listed, not opened: $KEY'" && ok "ls -l of the key -> noted" || no "ls -l of the key left no note"
   since "$m2" | grep -q "CREDENTIAL FILE READ.*$KEY" && no "ls -l of the key was called a read" || ok "ls -l of the key is not an alert"
 else note "no private key in $UH/.ssh: credential read not tested"; fi
-G=$(ls "$UH"/.gnupg/private-keys-v1.d/*.key 2>/dev/null | head -1)
-if [ -n "$G" ]; then
+G="$UH/.gnupg/private-keys-v1.d/pt-fake.key"
+if [ -d "$(dirname "$G")" ]; then
+  echo fake >"$G"   # a stand-in: the folder may be empty
   m2=$(mark); find "$UH/.gnupg" -type d >/dev/null; sleep 8
   since "$m2" | grep -q 'CREDENTIAL FILE READ.*private-keys' && no "listing the GnuPG key folder was called a read" || ok "listing the GnuPG key folder is not an alert"
   m2=$(mark); cat "$G" >/dev/null
   waitfor 20 bash -c "tail -n +$((m2+1)) $EV | grep -q 'CREDENTIAL FILE READ.*private-keys'" && ok "opening a GnuPG key -> alert" || no "opening a key inside the GnuPG folder was missed"
-else note "no GnuPG keys in $UH: key folder not tested"; fi
+  rm -f "$G"
+else note "no GnuPG key folder in $UH: not tested"; fi
 D=$(awk '/^pahara-decoy/{sub(/^[^ ]+ [0-9]+ /, ""); print; exit}' /var/lib/pahara/decoys 2>/dev/null)
 if [ -n "$D" ]; then
   m2=$(mark); ls -l "$D" >/dev/null
