@@ -582,6 +582,16 @@ pub fn post(url: &str, headers: &[(&str, String)], body: &[u8]) -> Result<(), St
     req.send(body).map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// A UDP socket ("udp 192.0.2.5:38975 firefox") on a port from the range Linux hands out at random.
+/// Browsers, video calls and device discovery open and close these all day.
+pub fn random_udp(entry: &str) -> bool {
+    let mut w = entry.split_whitespace();
+    w.next() == Some("udp")
+        && w.next()
+            .and_then(|a| a.rsplit(':').next()?.parse::<u16>().ok())
+            .is_some_and(|port| (32768..=60999).contains(&port))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,6 +734,17 @@ mod tests {
             "root-owned is fine"
         );
         std::fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn random_udp_is_udp_on_a_high_port() {
+        assert!(random_udp("udp 192.0.2.5:38975"));
+        assert!(random_udp("udp [fd00::1]:60999 chrome"));
+        assert!(!random_udp("udp 0.0.0.0:32767 app"));
+        assert!(!random_udp("udp 0.0.0.0:61000 app"));
+        assert!(!random_udp("udp 224.0.0.251:5353 chrome"));
+        assert!(!random_udp("tcp 0.0.0.0:38975 nc"));
+        assert!(!random_udp("(and 3 more listening sockets not listed)"));
     }
 
     #[test]

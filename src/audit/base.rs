@@ -162,7 +162,11 @@ pub(super) fn snapshot_and_compare(ctx: &Ctx, r: &mut Report) {
     }
 
     // --- ports, Tailscale, containers
-    let (public, tailnet_ports) = listening();
+    let (mut public, mut tailnet_ports) = listening();
+    if ctx.cfg.workstation() {
+        public.retain(|p| !sys::random_udp(p));
+        tailnet_ports.retain(|p| !sys::random_udp(p));
+    }
     let public = l.put("ports", &public);
     for p in l.added("ports", &public) {
         r.warn(format!("new public port: {p}"));

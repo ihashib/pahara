@@ -19,7 +19,8 @@ First public beta. Not yet recommended for production.
   stay up), evidence, an immediate email.
 - AI agents under zero trust: frozen if they reach for credentials, startup files, root or
   pahara.
-- Two profiles: `server` and `workstation`.
+- Two profiles: `server` and `workstation`. On a workstation, port changes go to the digest, and
+  the random UDP ports browsers and calls open are ignored.
 - `pahara harden` for new machines, with automatic rollback if you lose access.
 
 ### Known limits

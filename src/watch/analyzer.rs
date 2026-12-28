@@ -1128,20 +1128,44 @@ impl Analyzer {
                     .chain(b.difference(&a).map(|x| format!("new: {x}")))
                     .collect()
             };
-            for (what, d) in [
-                ("listening ports", list_diff(&old.ports, &s.ports)),
+            // on a workstation programs open and close ports all day: a note, and random UDP ports
+            // (browsers, calls) not even that
+            let ws = self.cfg.workstation();
+            let ports = |l: &[String]| -> Vec<String> {
+                l.iter()
+                    .filter(|e| !(ws && sys::random_udp(e)))
+                    .cloned()
+                    .collect()
+            };
+            for (what, d, note) in [
+                (
+                    "listening ports",
+                    list_diff(&ports(&old.ports), &ports(&s.ports)),
+                    ws,
+                ),
                 (
                     "ports on the Tailscale network",
-                    list_diff(&old.tailnet_ports, &s.tailnet_ports),
+                    list_diff(&ports(&old.tailnet_ports), &ports(&s.tailnet_ports)),
+                    ws,
                 ),
-                ("Tailscale devices", list_diff(&old.tailnet, &s.tailnet)),
+                (
+                    "Tailscale devices",
+                    list_diff(&old.tailnet, &s.tailnet),
+                    false,
+                ),
             ] {
-                if !d.is_empty() {
-                    out.push(Find::Alert {
-                        cat: "network",
-                        text: format!("{what} changed:\n      {}", d.join("\n      ")),
-                    });
+                if d.is_empty() {
+                    continue;
                 }
+                let (cat, text) = (
+                    "network",
+                    format!("{what} changed:\n      {}", d.join("\n      ")),
+                );
+                out.push(if note {
+                    Find::Note { cat, text }
+                } else {
+                    Find::Alert { cat, text }
+                });
             }
             if old.tailscale_serve != s.tailscale_serve {
                 out.push(Find::Alert {
@@ -1887,6 +1911,38 @@ mod tests {
             matches!(&f[..], [Find::Alert { cat: "change", .. }]),
             "{f:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_workstation_notes_port_changes_and_skips_random_udp() {
+        let dir = std::env::temp_dir().join(format!("pahara-ports-{}", std::process::id()));
+        // what `ports` (and `tailnet`) opening on a running machine gives: (alerts, notes)
+        let opened = |cfg: Config, ports: &[&str], tailnet: &[&str]| {
+            let mut a = analyzer_in(&dir, cfg);
+            a.state(State::default());
+            let v = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+            let f = a.state(State {
+                ports: v(ports),
+                tailnet_ports: v(ports),
+                tailnet: v(tailnet),
+                ..Default::default()
+            });
+            (
+                f.iter().filter(|f| matches!(f, Find::Alert { .. })).count(),
+                f.iter().filter(|f| matches!(f, Find::Note { .. })).count(),
+            )
+        };
+        let ws = Config::for_profile(crate::config::Profile::Workstation);
+        let server = Config::default();
+        let call = ["udp 192.0.2.5:38975", "udp [::]:60742 firefox"];
+        let dev = ["tcp 0.0.0.0:38975 node"];
+        assert_eq!(opened(ws.clone(), &call, &[]), (0, 0));
+        assert_eq!(opened(ws.clone(), &dev, &[]), (0, 2));
+        assert_eq!(opened(ws.clone(), &["udp 0.0.0.0:53 dnsmasq"], &[]), (0, 2));
+        assert_eq!(opened(ws, &[], &["pc (linux)"]), (1, 0));
+        assert_eq!(opened(server.clone(), &call, &[]), (2, 0));
+        assert_eq!(opened(server, &dev, &[]), (2, 0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

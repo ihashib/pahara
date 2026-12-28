@@ -188,11 +188,13 @@ the email says. Three failures in a row are reported by email and pause the sile
 | Decoys in home folders | off | on |
 | Hardening checks for a machine you sit at | laptops only | yes |
 | Owners' and containers' programs in temp folders | alert | note |
+| Ports opened or closed | alert | note; UDP on random high ports (32768-60999) ignored |
 | Silence alarm | advised | optional (a laptop going offline is normal) |
 
 Break-in signs are judged the same on both. Every default can be changed. Settings written
 before profiles existed are `server`. To change: `profile = "workstation"` in the settings, then
-restart the services.
+restart the services. This doesn't touch the responses already in the settings: for a workstation
+also set `live = "email"` and `on_critical = "email"` under `[response]`.
 
 ## Owners
 
