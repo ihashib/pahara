@@ -253,8 +253,9 @@ On every profile, never quieted:
 
 - **Credential files** in home folders (private SSH keys, cloud, GitHub, Docker and Kubernetes
   tokens, `.netrc`, `.npmrc`, GPG private keys, browser cookie and password stores): a read by
-  anything but the file's own tools alerts; by an agent, freezes it. A backup program that reads
-  them: add its full path to `agents.credential_readers`.
+  anything but the file's own tools alerts; by an agent, freezes it. Listing a key folder (a search
+  tool, `ls -l`) opens no key and only goes in the digest. A backup program that reads them: add
+  its full path to `agents.credential_readers`.
 - **Startup files** (shell rc files, `~/.ssh/config`, `authorized_keys`, autostart, user systemd
   units): a write by a script, job or service alerts; by an agent, freezes it; by an owner at
   their terminal on a workstation, a note with the diff. A new line that downloads and runs,

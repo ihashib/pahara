@@ -747,7 +747,7 @@ static ARG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\ba(\d+)(?:\[\d+\])?=("[^"]*"|\S+)"#).unwrap());
 static KV: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"\b(auid|uid|euid|exe|cwd|pid|parent|key|comm|success|tty|ses|pahara_ctr|pahara_agent_pid|pahara_agent_cwd|pahara_agent)=("[^"]*"|\S+)"#,
+        r#"\b(auid|uid|euid|exe|cwd|pid|parent|key|comm|success|tty|ses|arch|syscall|a1|a2|pahara_ctr|pahara_agent_pid|pahara_agent_cwd|pahara_agent)=("[^"]*"|\S+)"#,
     )
     .unwrap()
 });
@@ -775,6 +775,45 @@ fn decode(v: &str) -> String {
             .collect();
     }
     v.to_string()
+}
+
+/// The audit system's name for this machine's own system calls.
+#[cfg(target_arch = "x86_64")]
+const NATIVE_ARCH: &str = "c000003e";
+#[cfg(target_arch = "aarch64")]
+const NATIVE_ARCH: &str = "c00000b7";
+
+/// True for a call that can only return names or labels, never a file's contents. The audit system
+/// logs these as reads too: opening a folder to list it (with O_DIRECTORY the kernel refuses
+/// anything but a folder), and the link and label lookups of `ls -l`. The kernel reports the call
+/// and its flags, so a program can't fake them; anything else, or unknown, counts as a read.
+fn names_only(ev: &BTreeMap<&'static str, String>) -> bool {
+    if ev.get("arch").map(String::as_str) != Some(NATIVE_ARCH) {
+        return false;
+    }
+    let lists_folder = |flags: &str| {
+        ev.get(flags)
+            .and_then(|v| u64::from_str_radix(v, 16).ok())
+            // the kernel uses the low 32 bits
+            .is_some_and(|f| f as u32 & libc::O_DIRECTORY as u32 != 0)
+    };
+    match ev.get("syscall").and_then(|s| s.parse::<i64>().ok()) {
+        Some(libc::SYS_openat) => lists_folder("a2"),
+        #[cfg(target_arch = "x86_64")]
+        Some(libc::SYS_open) => lists_folder("a1"),
+        #[cfg(target_arch = "x86_64")]
+        Some(libc::SYS_readlink) => true,
+        Some(
+            libc::SYS_readlinkat
+            | libc::SYS_getxattr
+            | libc::SYS_lgetxattr
+            | libc::SYS_fgetxattr
+            | libc::SYS_listxattr
+            | libc::SYS_llistxattr
+            | libc::SYS_flistxattr,
+        ) => true,
+        _ => false,
+    }
 }
 
 /// Groups auditd records by event id and judges each finished event.
@@ -864,6 +903,10 @@ impl ExecWatch {
                     "parent" => "parent",
                     "pahara_ctr" => "container",
                     "ses" => "ses",
+                    "arch" => "arch",
+                    "syscall" => "syscall",
+                    "a1" => "a1",
+                    "a2" => "a2",
                     "pahara_agent" => "agent",
                     "pahara_agent_pid" => "agent_pid",
                     "pahara_agent_cwd" => "agent_cwd",
@@ -1059,6 +1102,16 @@ impl ExecWatch {
                     || self.credential_readers.contains(&exe)
                 {
                     return vec![];
+                }
+                if names_only(&ev) {
+                    // pahara's own audit lists every folder on the disk each night
+                    if self.self_exe.as_deref() == Some(exe.as_str()) {
+                        return vec![];
+                    }
+                    return vec![note(
+                        if agent.is_some() { "agent" } else { "command" },
+                        format!("credentials listed, not opened: {path} by {exe}, user {who}"),
+                    )];
                 }
                 if let Some(tool) = agent {
                     return vec![Find::Agent {
@@ -1554,6 +1607,109 @@ mod tests {
             "",
         );
         assert!(alerted(&f), "{f:?}");
+    }
+
+    #[test]
+    fn listing_a_key_folder_is_not_reading_a_key() {
+        use super::super::agents::Verdict;
+        let ck = format!("{}0123456789abcdef", crate::homes::CRED);
+        let mut w = ExecWatch {
+            self_exe: Some("/usr/bin/pahara".into()),
+            ..Default::default()
+        };
+        w.users.insert(1000, "hash".into());
+        w.home_files
+            .insert(ck.clone(), "/home/hash/.gnupg/private-keys-v1.d".into());
+        let mut n = 0;
+        let mut call = |arch: &str, nr: i64, a1: &str, a2: &str, exe: &str, agent: bool| {
+            n += 1;
+            let mut out = w.feed(&format!(
+                "type=SYSCALL msg=audit(1.0:{n}): arch={arch} syscall={nr} success=yes exit=3 a0=ffffff9c a1={a1} a2={a2} a3=0 items=1 ppid=4 pid=5 auid=1000 uid=1000 euid=1000 tty=(none) ses=3 comm=\"x\" exe=\"{exe}\" key=\"{ck}\"{}",
+                if agent { " pahara_agent=claude pahara_agent_pid=4 pahara_agent_cwd=\"/home/hash\"" } else { "" }
+            ));
+            out.extend(w.feed(&format!("type=EOE msg=audit(1.0:{n}):")));
+            out
+        };
+        let dir = format!(
+            "{:x}",
+            libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NONBLOCK
+        );
+        let plain = format!("{:x}", libc::O_CLOEXEC);
+        let ptr = "7ffd1c2a3b40";
+        let noted = |f: &[Find], c: &str| matches!(f, [Find::Note { cat, text }] if *cat == c && text.contains("listed, not opened"));
+        let rg = "/usr/lib/code-server/rg";
+        // listing: a search tool's note, an agent's note (no freeze), nothing for pahara's own audit
+        assert!(noted(
+            &call(NATIVE_ARCH, libc::SYS_openat, ptr, &dir, rg, false),
+            "command"
+        ));
+        assert!(noted(
+            &call(NATIVE_ARCH, libc::SYS_openat, ptr, &dir, "/x/claude", true),
+            "agent"
+        ));
+        assert!(
+            call(
+                NATIVE_ARCH,
+                libc::SYS_openat,
+                ptr,
+                &dir,
+                "/usr/bin/pahara",
+                false
+            )
+            .is_empty()
+        );
+        // `ls -l`: labels of each key
+        for nr in [
+            libc::SYS_lgetxattr,
+            libc::SYS_listxattr,
+            libc::SYS_readlinkat,
+        ] {
+            assert!(noted(
+                &call(NATIVE_ARCH, nr, ptr, "0", "/usr/bin/ls", false),
+                "command"
+            ));
+        }
+        // opening a key: an alert, a freeze for an agent, and no exception for pahara
+        for exe in ["/usr/bin/cat", rg, "/usr/bin/pahara"] {
+            let f = call(NATIVE_ARCH, libc::SYS_openat, ptr, &plain, exe, false);
+            assert!(
+                matches!(&f[..], [Find::Alert { cat: "attack", .. }]),
+                "{exe}: {f:?}"
+            );
+        }
+        let f = call(
+            NATIVE_ARCH,
+            libc::SYS_openat,
+            ptr,
+            &plain,
+            "/x/claude",
+            true,
+        );
+        assert!(
+            matches!(
+                &f[..],
+                [Find::Agent {
+                    verdict: Some(Verdict::Freeze(_)),
+                    ..
+                }]
+            ),
+            "{f:?}"
+        );
+        // not provably a listing, so a read: the flag in another argument or above the 32 bits the
+        // kernel uses, openat2 (its flags aren't logged), another call set, a call pahara doesn't
+        // know, or fields missing
+        for (arch, nr, a1, a2) in [
+            (NATIVE_ARCH, libc::SYS_openat, dir.as_str(), plain.as_str()),
+            (NATIVE_ARCH, libc::SYS_openat, ptr, "1000000000000"),
+            (NATIVE_ARCH, libc::SYS_openat, ptr, "zz"),
+            (NATIVE_ARCH, libc::SYS_openat2, ptr, dir.as_str()),
+            (NATIVE_ARCH, libc::SYS_execve, ptr, dir.as_str()),
+            ("40000003", libc::SYS_openat, ptr, dir.as_str()),
+            (NATIVE_ARCH, 99_999, ptr, dir.as_str()),
+        ] {
+            let f = call(arch, nr, a1, a2, rg, false);
+            assert!(alerted(&f), "{arch} {nr} {a1} {a2}: {f:?}");
+        }
     }
 
     #[test]
