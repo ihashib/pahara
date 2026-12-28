@@ -980,6 +980,13 @@ impl ExecWatch {
         let exe = ev.get("exe").cloned().unwrap_or_default();
         let cwd = ev.get("cwd").cloned().unwrap_or_else(|| "?".into());
         if let Some(path) = self.decoys.get(key) {
+            // `sudo ls -l` in a decoy's folder looks up its labels: not a break-in, nothing was read
+            if names_only(&ev) {
+                return vec![note(
+                    if agent.is_some() { "agent" } else { "decoy" },
+                    format!("decoy listed, not opened: {path} by {exe}, user {who}"),
+                )];
+            }
             // respond only on root-level proof: a decoy is root-only, so a successful read needs
             // root, and a tty means a live session rather than a job
             let tty = ev.get("tty").map(String::as_str).unwrap_or("(none)");
@@ -1710,6 +1717,49 @@ mod tests {
             let f = call(arch, nr, a1, a2, rg, false);
             assert!(alerted(&f), "{arch} {nr} {a1} {a2}: {f:?}");
         }
+    }
+
+    #[test]
+    fn listing_a_decoy_is_not_opening_it() {
+        let mut w = ExecWatch::default();
+        w.decoys
+            .insert("pahara-decoy1".into(), "/root/.my.cnf.bak".into());
+        let mut n = 0;
+        // root at a terminal: the case that isolates the machine
+        let mut call = |nr: i64, a2: &str, success: &str, extra: &str| {
+            n += 1;
+            let mut out = w.feed(&format!(
+                "type=SYSCALL msg=audit(1.0:{n}): arch={NATIVE_ARCH} syscall={nr} success={success} a1=7ffd1c2a3b40 a2={a2} ppid=4 pid=5 auid=1000 uid=0 euid=0 tty=pts0 ses=3 exe=\"/usr/bin/x\" key=\"pahara-decoy1\"{extra}"
+            ));
+            out.extend(w.feed(&format!("type=EOE msg=audit(1.0:{n}):")));
+            out
+        };
+        // `ls -l`: the labels exist or not, neither is an alert
+        for (nr, success) in [
+            (libc::SYS_listxattr, "yes"),
+            (libc::SYS_lgetxattr, "no"),
+            (libc::SYS_readlinkat, "no"),
+        ] {
+            let f = call(nr, "98", success, "");
+            assert!(matches!(&f[..], [Find::Note { cat: "decoy", .. }]), "{f:?}");
+        }
+        // opening it still responds, also through a call whose flags aren't logged
+        assert!(high(&call(libc::SYS_openat, "0", "yes", "")));
+        assert!(high(&call(libc::SYS_openat2, "0", "yes", "")));
+        // refused, or by an agent: as before
+        assert!(alerted(&call(libc::SYS_openat, "0", "no", "")));
+        let agent = " pahara_agent=claude pahara_agent_pid=4 pahara_agent_cwd=\"/root\"";
+        let f = call(libc::SYS_openat, "0", "yes", agent);
+        assert!(
+            matches!(
+                &f[..],
+                [Find::Agent {
+                    verdict: Some(super::super::agents::Verdict::Freeze(_)),
+                    ..
+                }]
+            ),
+            "{f:?}"
+        );
     }
 
     #[test]

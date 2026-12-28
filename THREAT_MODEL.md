@@ -62,6 +62,7 @@ weaknesses: missing updates, weak settings, exposed ports, old kernels.
   ownership. Decoys are matched by content, inode and ctime before deletion.
 - Isolation ends on reboot so the owner can always recover through the provider's panel.
 - Root reading a decoy with grep/tar/cp is an alert, not a response, since admins do the same.
+  Listing a decoy or a key folder without opening anything is only noted in the digest.
 - Log flooding can delay alerts. Break-in signs, logins, account and file changes and agent health
   are never pushed to the digest; dropped messages are counted and reported.
 - The responder trusts the analyzer's finding. A compromised analyzer could ban up to 60

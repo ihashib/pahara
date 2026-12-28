@@ -279,8 +279,8 @@ The watched files are refreshed by setup and by every audit, as keys and profile
 
 Triggers (each needs root to cause):
 
-- a decoy read by root in a terminal (a system search/copy tool like `grep -r` or `tar` gives an
-  alert instead)
+- a decoy opened by root in a terminal (a system search/copy tool like `grep -r` or `tar` gives an
+  alert instead; only listing it, as `ls -l` does, goes in the digest)
 - a known attack tool running as root, identified by the executable the kernel reports
 - `/etc/ld.so.preload` being set
 - a new uid 0 account (one that already existed at install is only reported)
