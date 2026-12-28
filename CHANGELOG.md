@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-beta.1 (unreleased)
+## 0.1.0-beta.1
 
 First public beta. Not yet recommended for production.
 
@@ -31,6 +31,6 @@ First public beta. Not yet recommended for production.
 - Only listed credential types are watched.
 - If auditd stops recording (a full disk), commands go unseen until it resumes; pahara alerts
   when auditd says so.
-- Linux only; one machine per install; no central console.
+- Linux on x86_64 only (no ARM build yet); one machine per install; no central console.
 
 See [THREAT_MODEL.md](THREAT_MODEL.md) for the full list.
