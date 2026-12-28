@@ -2,7 +2,7 @@ name: release
 # On a signed version tag on main: check, build, attest, then open a draft release - each step a separate job with
 # only the rights it needs. Building (which runs every dependency's build script) has read-only rights and no tokens;
 # attesting only reads the built files; publishing waits for a person in the "release" environment.
-# A maintainer then rebuilds and compares, signs SHA256SUMS and install.sh offline (packaging/sign.sh) and uploads the
+# A maintainer then rebuilds and compares, signs SHA256SUMS and install.sh outside CI (packaging/sign.sh) and uploads the
 # signatures before publishing. CI never uploads install.sh and never overwrites a file already in a release.
 on:
   push:

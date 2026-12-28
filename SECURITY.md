@@ -28,9 +28,9 @@ Out of scope:
 
 ## Verifying a release
 
-Releases are signed with an SSH key kept on a hardware token, never in CI.
+Releases are signed with an SSH key that is used only for this and never touches CI.
 
-Fingerprint: `SHA256:<published with the first release>` (also on https://ihashib.github.io/pahara)
+Fingerprint: `SHA256:hnGYY3gq5xBwpqigH2TO5GWpxxnqKRz3Gr9ekjZ4ajA` (also on https://ihashib.github.io/pahara)
 
 ```
 ssh-keygen -Y verify -f allowed_signers -I release@pahara -n pahara-release -s SHA256SUMS.sig < SHA256SUMS

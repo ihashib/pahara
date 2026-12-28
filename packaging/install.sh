@@ -10,7 +10,7 @@
 # installed is refused unless ALLOW_DOWNGRADE=1.
 set -euo pipefail
 REPO=ihashib/pahara
-ALLOWED_SIGNERS='release@pahara namespaces="pahara-release" ssh-ed25519 PUBLIC_KEY_GOES_HERE'
+ALLOWED_SIGNERS='release@pahara namespaces="pahara-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINxmo9W6pGhdS0y+aVfz3U28oxkrusJ1BVByJO1JEXO6'
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 for t in ssh-keygen sha256sum curl tar; do command -v $t >/dev/null || { echo "needs $t"; exit 1; }; done
 case $(uname -m) in x86_64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;; *) echo "no build for $(uname -m)"; exit 1 ;; esac

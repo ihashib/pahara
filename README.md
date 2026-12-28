@@ -52,7 +52,7 @@ for a fixed set of critical files, no Kubernetes awareness, Linux only.
 - No shell calls, no listening port, no remote control, no `unsafe`.
 - Decoy locations are random per machine.
 - Pinned dependencies, each at least 30 days old; cargo-deny and cargo-audit in CI; fuzzed
-  parsers; reproducible builds signed with an offline key; optional FIPS 140-3 build.
+  parsers; reproducible builds, signed outside CI; optional FIPS 140-3 build.
 - Removing or disabling it requires a code sent to the alert email.
 
 It cannot stop an attacker who already has root from killing it or deleting it, and command-line
@@ -66,7 +66,9 @@ sudo pahara setup
 sudo pahara status
 ```
 
-See the [manual](docs/manual.md) for everything else.
+Releases are signed with the SSH key `SHA256:hnGYY3gq5xBwpqigH2TO5GWpxxnqKRz3Gr9ekjZ4ajA`;
+[SECURITY.md](SECURITY.md#verifying-a-release) shows how to check one. See the
+[manual](docs/manual.md) for everything else.
 
 ## Docs
 

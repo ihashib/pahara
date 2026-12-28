@@ -1,9 +1,13 @@
 # Releasing
 
-The release key is an SSH key on a hardware token (`ssh-keygen -t ed25519-sk`) and never touches
-CI. Its public half is in `packaging/install.sh` and `packaging/allowed_signers`; the fingerprint is
-published in README.md, SECURITY.md and on the project page (https://ihashib.github.io/pahara).
-Key changes are announced in all three and signed with the old key.
+The release key is an ed25519 SSH key used only for releases. It never goes into CI or onto a
+machine that runs services. It can stay in an SSH agent (a password manager's, for example): git and
+`packaging/sign.sh` then only need the `.pub` file.
+
+Its public half is in `packaging/install.sh`, `packaging/allowed_signers` and
+`packaging/aur/PKGBUILD`. The fingerprint is published in README.md, SECURITY.md and on the project
+page (https://ihashib.github.io/pahara). Key changes are announced in all three and signed with the
+old key.
 
 ## Steps
 
@@ -32,6 +36,7 @@ the tarball, and refuses downgrades unless `ALLOW_DOWNGRADE=1`.
 
 ## Lost or exposed key
 
-Add it with `@revoked` to `packaging/allowed_signers`, create a new key, publish the new fingerprint
-in all three places, and release a version signed with the new key with a notice in `CHANGELOG.md`
-and `SECURITY.md`.
+Replace the key if it is lost or may be in someone's hands. Create a new one and put it in place of
+the old one in `packaging/install.sh`, `packaging/allowed_signers` and `packaging/aur/PKGBUILD`.
+Publish the new fingerprint in all three places, with a notice in `CHANGELOG.md` and `SECURITY.md`
+signed with the old key if it still exists, and release a version signed with the new key.

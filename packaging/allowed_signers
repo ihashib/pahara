@@ -1,4 +1,3 @@
 # Release signing key (ssh-keygen -Y verify -f allowed_signers ...). The fingerprint is also in SECURITY.md,
-# README.md and on https://ihashib.github.io/pahara. Filled in with the first release (the key lives on a
-# hardware token); until then nothing verifies against it.
-release@pahara namespaces="pahara-release" ssh-ed25519 PUBLIC_KEY_GOES_HERE
+# README.md and on https://ihashib.github.io/pahara.
+release@pahara namespaces="pahara-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINxmo9W6pGhdS0y+aVfz3U28oxkrusJ1BVByJO1JEXO6

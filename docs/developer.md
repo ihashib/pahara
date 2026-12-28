@@ -262,7 +262,7 @@ module and refuses to start outside FIPS mode.
 
 Exact pins, 30-day rule on both lock files (`scripts/crate-age`), cargo-deny (all features) and
 cargo-audit. `idna_adapter = 1.0.0` refuses non-ASCII hostnames to avoid pulling in ICU. Releases are
-reproducible, static and signed offline; see [RELEASING.md](../RELEASING.md).
+reproducible, static and signed outside CI; see [RELEASING.md](../RELEASING.md).
 
 ## Testing
 
