@@ -188,60 +188,73 @@ fn kernel_and_cpu(r: &mut Report) {
     }
 }
 
+/// Programs still running a library that was replaced on disk. One entry for all of them: they share
+/// one cause (an update) and one fix, and after a libc update that is every program there is.
 fn old_libraries(r: &mut Report) {
-    let mut services = BTreeSet::new();
+    let mut names = BTreeSet::new();
     if has("needrestart") {
         let o = run("needrestart", &["-b", "-r", "l"], secs(300));
-        for s in o
-            .stdout
-            .lines()
-            .filter_map(|l| l.strip_prefix("NEEDRESTART-SVC: "))
-        {
-            services.insert(s.trim().to_string());
-            r.vuln(
-                format!("restart:{}", s.trim()),
-                format!(
-                    "{} still runs old library code from before an update",
-                    s.trim()
-                ),
-            );
-        }
+        names.extend(
+            o.stdout
+                .lines()
+                .filter_map(|l| l.strip_prefix("NEEDRESTART-SVC: "))
+                .map(|s| super::line_safe(s.trim())),
+        );
     } else if let Ok(rd) = std::fs::read_dir("/proc") {
         for e in rd.flatten() {
-            let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+            if e.file_name().to_string_lossy().parse::<u32>().is_err() {
                 continue;
-            };
+            }
             let maps = sys::read_capped(&e.path().join("maps"), 8 << 20).unwrap_or_default();
             if maps
                 .lines()
                 .any(|l| l.contains(".so") && l.ends_with("(deleted)"))
             {
-                let comm = sys::read_capped(&e.path().join("comm"), 64)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                r.vuln(
-                    format!("restart:{comm}"),
-                    format!("{comm} (pid {pid}) still runs old library code from before an update"),
-                );
+                let comm = sys::read_capped(&e.path().join("comm"), 64).unwrap_or_default();
+                names.insert(super::line_safe(comm.trim()));
             }
         }
     }
-    if r.vulns.iter().any(|(id, _)| id.starts_with("restart:")) {
-        let svc: Vec<&str> = services
-            .iter()
-            .map(String::as_str)
-            .filter(|s| s.ends_with(".service"))
-            .collect();
-        r.fix(if svc.is_empty() {
-            "Programs on old libraries: restart them (or reboot)".to_string()
-        } else {
-            format!(
-                "Programs on old libraries: sudo systemctl restart {}   (or reboot)",
-                svc.join(" ")
-            )
-        });
+    if let Some((text, fix)) = old_library_lines(&names) {
+        r.vuln("restart:old-libraries", text);
+        r.fix(fix);
     }
+}
+
+/// The finding and its fix: names while they are few, a restart of the machine when they are not.
+fn old_library_lines(names: &BTreeSet<String>) -> Option<(String, String)> {
+    if names.is_empty() {
+        return None;
+    }
+    if names.len() > 10 {
+        return Some((
+            format!(
+                "{} programs still run old library code from before an update: restart the machine",
+                names.len()
+            ),
+            "Programs on old libraries: sudo reboot   (a quiet hour; services with restart policies come back)".into(),
+        ));
+    }
+    let list = |sep: &str, services: bool| {
+        names
+            .iter()
+            .filter(|n| !services || n.ends_with(".service"))
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    let services = list(" ", true);
+    Some((
+        format!(
+            "still running old library code from before an update: {}",
+            list(", ", false)
+        ),
+        if services.is_empty() {
+            "Programs on old libraries: restart them (or reboot)".into()
+        } else {
+            format!("Programs on old libraries: sudo systemctl restart {services}   (or reboot)")
+        },
+    ))
 }
 
 fn trivy(ctx: &Ctx, r: &mut Report) {
@@ -345,6 +358,26 @@ pub(super) fn trivy_findings(json: &str) -> Vec<(String, String, String, String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_libraries_are_one_finding() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        assert!(old_library_lines(&names(&[])).is_none());
+        let (text, fix) = old_library_lines(&names(&["ssh.service", "cron.service"])).unwrap();
+        assert!(text.ends_with(": cron.service, ssh.service"), "{text}");
+        assert!(
+            fix.contains("sudo systemctl restart cron.service ssh.service "),
+            "{fix}"
+        );
+        let (text, fix) = old_library_lines(&names(&["Xorg", "sddm"])).unwrap();
+        assert!(text.ends_with(": Xorg, sddm"), "{text}");
+        assert!(fix.contains("restart them (or reboot)"), "{fix}");
+        // a libc update: every program there is
+        let many: BTreeSet<String> = (0..107).map(|i| format!("p{i}")).collect();
+        let (text, fix) = old_library_lines(&many).unwrap();
+        assert!(text.starts_with("107 programs") && text.ends_with("restart the machine"));
+        assert!(fix.contains("sudo reboot"), "{fix}");
+    }
 
     #[test]
     fn kernel_versions_compare_numerically() {
