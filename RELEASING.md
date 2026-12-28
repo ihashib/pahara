@@ -24,8 +24,8 @@ old key.
      replaced, and `install.sh` is never uploaded here
 3. On a trusted machine, from the tag:
    - `packaging/rebuild.sh X.Y.Z` (rebuilds into `../rebuild`)
-   - `gh release download vX.Y.Z -D release`
-   - `packaging/sign.sh <key> release`: checks attestations and `SHA256SUMS`, checks the rebuild
+   - `gh release download vX.Y.Z -D ../release`
+   - `packaging/sign.sh <key> ../release`: checks attestations and `SHA256SUMS`, checks the rebuild
      is byte-identical (tarballs and `.deb`), then signs `SHA256SUMS` and `install.sh`.
 4. Upload `SHA256SUMS.sig`, `install.sh` and `install.sh.sig` to the draft and publish.
 5. Update the AUR `PKGBUILD` from `SHA256SUMS` (not for betas: an Arch version can't hold a `-`).
