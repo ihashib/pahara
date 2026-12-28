@@ -57,7 +57,6 @@ jobs:
       matrix:
         include:
           - { target: x86_64-unknown-linux-musl, runner: ubuntu-24.04 }
-          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     env:
       # one fixed time for every file in every package (the commit's time)
@@ -83,7 +82,8 @@ jobs:
               --define '_buildhost reproducible' --define 'use_source_date_epoch_as_buildtime 1' \
               --define 'clamp_mtime_to_source_date_epoch 1' packaging/rpm/pahara.spec" || exit 1
           [ "$before" = "$(cd dist && sha256sum *.tar.gz)" ] || { echo "the rpm step changed the tarballs"; exit 1; }
-          find rpm-out -name '*.rpm' -exec mv {} dist/ \;
+          # GitHub renames uploads with "~" in the name
+          find rpm-out -name '*.rpm' | while read -r f; do n=$(basename "$f"); mv "$f" "dist/${n/\~/-}"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}
@@ -139,4 +139,5 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             echo "release $GITHUB_REF_NAME already exists: refusing to change it"; exit 1
           fi
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md" dist/*
+          pre=(); case $GITHUB_REF_NAME in *-*) pre=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft "${pre[@]}" --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md" dist/*

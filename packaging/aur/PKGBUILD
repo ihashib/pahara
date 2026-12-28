@@ -4,7 +4,7 @@ pkgname=pahara-bin
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="Light security agent: scheduled audit, live watch, careful response"
-arch=('x86_64' 'aarch64')
+arch=('x86_64')
 url="https://github.com/ihashib/pahara"
 license=('Apache-2.0')
 optdepends=('audit: attack-command detection and decoys' 'nftables: autoban and isolation' 'rsyslog: off-machine logs')
@@ -16,10 +16,8 @@ _signers='release@pahara namespaces="pahara-release" ssh-ed25519 AAAAC3NzaC1lZDI
 source=("SHA256SUMS-$pkgver::$url/releases/download/v$pkgver/SHA256SUMS"
         "SHA256SUMS-$pkgver.sig::$url/releases/download/v$pkgver/SHA256SUMS.sig")
 source_x86_64=("$url/releases/download/v$pkgver/pahara-$pkgver-x86_64.tar.gz")
-source_aarch64=("$url/releases/download/v$pkgver/pahara-$pkgver-aarch64.tar.gz")
 sha256sums=('FILL_IN' 'SKIP')
 sha256sums_x86_64=('FILL_IN')
-sha256sums_aarch64=('FILL_IN')
 
 prepare() {
   printf '%s\n' "$_signers" > allowed_signers

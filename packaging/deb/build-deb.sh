@@ -6,7 +6,7 @@ target=${1:?target triple}
 case ${target%%-*} in x86_64) darch=amd64 ;; aarch64) darch=arm64 ;; *) echo "unknown arch"; exit 1 ;; esac
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); dver=${version/-/\~}
 # dev builds: the commit's time and hash, so each one installs over the last (0.1.0~dev+202612200540.4f198da)
-case $version in *-*)
+case $version in *-dev)
   dver="$dver+$(git -c safe.directory='*' log -1 --format=%cd.%h --date=format:%Y%m%d%H%M)" ;;
 esac
 root=dist/deb-$darch; rm -rf "$root"
@@ -91,5 +91,7 @@ if [ "$1" = purge ]; then
 fi
 P
 chmod 755 "$root/DEBIAN/postinst" "$root/DEBIAN/prerm" "$root/DEBIAN/postrm"
-dpkg-deb --root-owner-group -Zxz --build "$root" "dist/pahara_${dver}_$darch.deb" >/dev/null
-echo "dist/pahara_${dver}_$darch.deb"
+# no "~" in the file name: GitHub renames such uploads, and SHA256SUMS would no longer match
+deb=dist/pahara_${dver/\~/-}_$darch.deb
+dpkg-deb --root-owner-group -Zxz --build "$root" "$deb" >/dev/null
+echo "$deb"

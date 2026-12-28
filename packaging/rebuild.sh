@@ -20,8 +20,12 @@ esac
 epoch=$(git log -1 --format=%ct)
 out=${REBUILD_DIR:-../rebuild}; mkdir -p "$out"
 docker run --rm -v "$PWD:/src:ro" -v "$(realpath "$out"):/out" -e SOURCE_DATE_EPOCH="$epoch" "$IMAGE" bash -euo pipefail -c "
-  apt-get update -qq --snapshot $SNAPSHOT >/dev/null
-  apt-get install -y -qq --no-install-recommends gcc libc6-dev musl-tools curl ca-certificates git >/dev/null
+  # the image has no certificates and the snapshot service needs https; everything after them is from the snapshot
+  apt-get update -qq -o APT::Update::Error-Mode=any
+  apt-get install -y -qq --no-install-recommends ca-certificates >/dev/null
+  sed -i -E 's#^URIs: .*#URIs: https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT/#' /etc/apt/sources.list.d/ubuntu.sources
+  apt-get update -qq -o APT::Update::Error-Mode=any
+  apt-get install -y -qq --no-install-recommends gcc libc6-dev musl-tools curl git >/dev/null
   curl -fsSL --proto '=https' -o /tmp/rustup-init https://static.rust-lang.org/rustup/archive/$RUSTUP/\$(uname -m)-unknown-linux-gnu/rustup-init
   echo '$RUSTUP_SHA  /tmp/rustup-init' | sha256sum -c --quiet -
   chmod +x /tmp/rustup-init && /tmp/rustup-init -y -q --profile minimal --default-toolchain none >/dev/null

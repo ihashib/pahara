@@ -1,7 +1,7 @@
 # Built in CI from the release tarball (a static binary): rpmbuild -bb --define "_sourcedir $PWD/dist" pahara.spec
 %global debug_package %{nil}
 Name:           pahara
-Version:        %{ver}
+Version:        %(echo %{ver} | tr - "~")
 Release:        1
 Summary:        Light security agent: scheduled audit, live watch, careful response
 License:        Apache-2.0
@@ -51,7 +51,7 @@ if [ $1 -eq 0 ]; then
   # the record of what pahara saw (evidence, alert history, audit results) is kept in /root, root only;
   # if it can't be copied, nothing is deleted
   if [ -d /var/lib/pahara ]; then
-    keep=/root/pahara-records-$(date +%Y%m%d-%H%M%S)
+    keep=/root/pahara-records-$(date +%%Y%%m%%d-%%H%%M%%S)
     for f in evidence watch/events.log watch/events.log.1 watch/digest.jsonl watch/queue.json unsent-report.txt last-warnings vulns.txt hardening.score last-run; do
       if [ -e "/var/lib/pahara/$f" ] || [ -L "/var/lib/pahara/$f" ]; then
         { [ -d "$keep" ] || mkdir -m 700 "$keep"; } && mkdir -p "$keep/$(dirname "$f")" \

@@ -24,9 +24,9 @@ Only signs that need root to cause trigger an automatic response. Everything els
   `response.isolate_allow_ssh_from`. Know where your provider's web console is.
 - Optional: a silence alarm (e.g. healthchecks.io), ntfy or a webhook, a syslog server.
 
-Tested on Ubuntu 24.04 (systemd 255). Debian 12/13 should work. Known gaps elsewhere: on
-Fedora/RHEL firewalld logs and dnf5 aren't read; RHEL 8 lacks `LoadCredential`; on Arch auditd
-isn't enabled by default and setuid checks only know dpkg/rpm.
+x86_64 only for now. Tested on Ubuntu 24.04 (systemd 255). Debian 12/13 should work. Known gaps
+elsewhere: on Fedora/RHEL firewalld logs and dnf5 aren't read; RHEL 8 lacks `LoadCredential`;
+on Arch auditd isn't enabled by default and setuid checks only know dpkg/rpm.
 
 ## Install
 
@@ -37,9 +37,9 @@ sudo apt install ./pahara_<version>_amd64.deb auditd nftables
 sudo pahara setup
 ```
 
-Fedora / RHEL: install the `.rpm` with `dnf`. Arch: `pahara-bin` from the AUR.
+Fedora / RHEL: install the `.rpm` with `dnf`.
 
-Other distros, with the signed install script (fingerprint in SECURITY.md):
+Other distros (Arch too, until there is an AUR package), with the signed install script (fingerprint in SECURITY.md):
 
 ```
 v=X.Y.Z

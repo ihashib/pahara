@@ -27,9 +27,8 @@ old key.
    - `gh release download vX.Y.Z -D release`
    - `packaging/sign.sh <key> release`: checks attestations and `SHA256SUMS`, checks the rebuild
      is byte-identical (tarballs and `.deb`), then signs `SHA256SUMS` and `install.sh`.
-     Repeat on x86_64 and aarch64.
 4. Upload `SHA256SUMS.sig`, `install.sh` and `install.sh.sig` to the draft and publish.
-5. Update the AUR `PKGBUILD` from `SHA256SUMS`.
+5. Update the AUR `PKGBUILD` from `SHA256SUMS` (not for betas: an Arch version can't hold a `-`).
 
 `install.sh` verifies `SHA256SUMS.sig`, checks the signed list names the requested version, checks
 the tarball, and refuses downgrades unless `ALLOW_DOWNGRADE=1`.

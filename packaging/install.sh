@@ -13,12 +13,14 @@ REPO=ihashib/pahara
 ALLOWED_SIGNERS='release@pahara namespaces="pahara-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINxmo9W6pGhdS0y+aVfz3U28oxkrusJ1BVByJO1JEXO6'
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 for t in ssh-keygen sha256sum curl tar; do command -v $t >/dev/null || { echo "needs $t"; exit 1; }; done
-case $(uname -m) in x86_64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;; *) echo "no build for $(uname -m)"; exit 1 ;; esac
+case $(uname -m) in x86_64) arch=x86_64 ;; *) echo "no build for $(uname -m)"; exit 1 ;; esac
 ver=${1:?usage: sudo bash install.sh X.Y.Z (the version whose install.sh you checked)}
 echo "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "not a version: $ver"; exit 1; }
 if command -v pahara >/dev/null && [ "${ALLOW_DOWNGRADE:-0}" != 1 ]; then
   have=$(pahara --version 2>/dev/null | awk '{print $2}')
-  if [ -n "$have" ] && [ "$(printf '%s\n%s\n' "$have" "$ver" | sort -V | head -1)" = "$ver" ] && [ "$have" != "$ver" ]; then
+  # with "~" for "-", sort -V puts 0.1.0-beta.1 before 0.1.0
+  older=$(printf '%s\n%s\n' "$have" "$ver" | tr - '~' | sort -V | head -1 | tr '~' -)
+  if [ -n "$have" ] && [ "$older" = "$ver" ] && [ "$have" != "$ver" ]; then
     echo "!! $ver is older than the installed $have: refusing (ALLOW_DOWNGRADE=1 to do it anyway)"; exit 1
   fi
 fi
