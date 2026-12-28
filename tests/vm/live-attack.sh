@@ -74,7 +74,11 @@ cp -p /root/.pt-profile.bak "$UH/.profile"; rm -f /root/.pt-profile.bak
 echo "== 3. home watches: rule injection and crowding" | tee -a "$OUT"
 su "$M" -c 'mkdir -p ~/.ssh; for i in $(seq 1 300); do echo k >~/.ssh/id_$i; done; echo k >"$HOME/.ssh/id_x
 -D"; echo k >"$HOME/.ssh/id_y -e 0"; ln -s /etc ~/.aws; echo k >~/.ssh/id_test'
+a=$(mark)
 pahara audit >/dev/null 2>&1
+sleep 10
+self=$(since "$a" | grep 'CREDENTIAL FILE READ' | grep -o 'reason to: .* by /usr/bin/pahara' | sed 's/reason to: //; s/ by .*//' | sort -u | tr '\n' ' ')
+[ -z "$self" ] && ok "the audit doesn't alert on itself" || no "the audit alerted on its own reads: $self"
 R=/etc/audit/rules.d/06-pahara-homes.rules
 ! grep -qv '^-w \|^#\|^-c$' "$R" && ok "rules file holds only watch rules" || no "injected rule: $(grep -v '^-w \|^#\|^-c$' "$R" | head -1)"
 [ "$(grep "$MH/" "$R" | grep -c ' -p r ')" -le 40 ] && ok "one account is capped at 40 credential watches" || no "crowding cap not applied"
@@ -159,6 +163,15 @@ if getent passwd www-data >/dev/null; then
     since "$m" | grep 'pt-websh-2' | grep -q 'web or database service' \
       && no "an admin's sudo -u www-data was flagged as a web shell" || ok "an admin's sudo -u www-data is not a web shell"
   else note "this terminal has no login session (code-server?): sudo -u www-data check skipped"; fi
+  # PHP mail() is not a web shell; the same command with anything added is
+  systemd-run --quiet --wait --uid=www-data /bin/sh -c '/usr/sbin/sendmail -t -i' 2>/dev/null
+  systemd-run --quiet --wait --uid=www-data /bin/sh -c '/usr/sbin/sendmail -t -i; echo pt-mail-2 >/dev/null' 2>/dev/null
+  waitfor 20 bash -c "tail -n +$((m+1)) $EV | grep 'pt-mail-2' | grep -q 'web or database service'" \
+    && ok "a command added to PHP's mail command -> alert" || no "a command hidden behind PHP's mail command was missed"
+  since "$m" | grep 'web or database service' | grep 'sendmail -t -i' | grep -qv 'pt-mail-2' \
+    && no "PHP mail() was flagged as a web shell" || ok "PHP mail() is not a web shell"
+  pahara status | grep -q 'may be failing' \
+    && no "status calls a fresh alert a sending failure (or email really is failing: sudo pahara test-mail)" || ok "status: a fresh alert is not a sending failure"
 else note "no www-data account: web shell check skipped"; fi
 NAME=$(sed -n 's/^# login name in the decoys: //p' /var/lib/pahara/decoys 2>/dev/null)
 if [ -z "$NAME" ]; then
