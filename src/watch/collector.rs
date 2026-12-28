@@ -884,9 +884,11 @@ pub fn tcp_peer(table: &str, inodes: &[String]) -> Option<(String, bool)> {
 /// An address as /proc/net/tcp writes it: 32-bit words in host (little-endian) order.
 fn hex_ip(h: &str) -> Option<std::net::IpAddr> {
     let words: Vec<u32> = (0..h.len() / 8)
-        .map(|i| u32::from_str_radix(&h[i * 8..i * 8 + 8], 16).map(u32::swap_bytes))
-        .collect::<Result<_, _>>()
-        .ok()?;
+        .map(|i| {
+            let word = h.get(i * 8..i * 8 + 8)?;
+            u32::from_str_radix(word, 16).ok().map(u32::swap_bytes)
+        })
+        .collect::<Option<_>>()?;
     match words.len() {
         1 => Some(std::net::Ipv4Addr::from(words[0]).into()),
         4 => {
@@ -1102,6 +1104,19 @@ fn state_facts() -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_corrupt_socket_table_cannot_panic() {
+        // the address is cut every 8 bytes: here byte 8 is inside a character
+        for ip in [
+            "1234567\u{e9}",
+            "\u{fffd}\u{fffd}\u{fffd}",
+            "0100007\u{e9}0100007F",
+        ] {
+            let t = format!("0: 0100007F:1F90 {ip}:1F90 01 0 0 0 0 0 77 x");
+            assert_eq!(tcp_peer(&t, &["77".into()]), None);
+        }
+    }
 
     #[test]
     fn a_shell_on_a_connection_it_made_is_outbound() {

@@ -1516,12 +1516,14 @@ impl Analyzer {
         }
         let id = v["Actor"]["ID"].as_str().or(v["id"].as_str()).unwrap_or("");
         let name = v["Actor"]["Attributes"]["name"].as_str().unwrap_or("");
-        if id.len() >= 12 && !name.is_empty() {
+        if let Some(id) = id.get(..12)
+            && !name.is_empty()
+        {
             let c = &mut self.exec.containers;
-            if c.len() >= 1000 && !c.contains_key(&id[..12]) {
+            if c.len() >= 1000 && !c.contains_key(id) {
                 c.clear(); // bounded: names come back with the next events
             }
-            c.insert(id[..12].to_string(), name.chars().take(64).collect());
+            c.insert(id.to_string(), name.chars().take(64).collect());
         }
     }
 
